@@ -170,6 +170,10 @@ export function prepareTopics(posts: Post[], vtuber = false) {
     chains.filter((c) => c.base >= threshold && !anchored.has(c.p.id)).map((c) => c.p.id),
   );
   const rows = chains.map(({ p, index, chain, base, direct, depth, official }) => {
+    const quoted = /@\w+\s*[(（]\d{4}\//.test(p.body) && /https?:/.test(p.body);
+    const quoteThread = vtuber && quoted;
+    let bridge: Set<string> | undefined;
+    let shortRun = 0;
     const selected = new Set([...chain].slice(0, 14));
     const context = new Set(terms.get(p.id));
     let nearby = 0,
@@ -184,20 +188,43 @@ export function prepareTopics(posts: Post[], vtuber = false) {
       const reply = chain.has(q.id);
       if (!reply) {
         if (!inside || anchored.has(q.id) || /https?:\/\//i.test(q.body)) continue;
-        const quick =
-          q.id - last.id <= 3 &&
-          q.body.length <= 32 &&
-          (laughter.test(q.body) ||
-            /^(それな|わかる|うお|おお|えっ|マジ|やば|きた|来た|かわい|すご|つよ|ほんま|せや|ファッ)|[！？!]{2,}/i.test(
-              q.body,
-            ));
+        const adjacent =
+          q.id === last.id + 1 && (q.time == null || last.time == null || q.time - last.time <= 90000);
+        const quick = quoteThread
+          ? adjacent &&
+            shortRun < 2 &&
+            /^(?:草+|[wｗ]+|笑+|え[えぇっ]+|それな|わかる|うお+|おお+|マジか?|やばい?|きた|来た|かわいい|すごい|つよい?|ほんま|せや|ファッ)[…！？!?。ー]*$/i.test(
+              q.body.trim(),
+            )
+          : q.id - last.id <= 3 &&
+            q.body.length <= 32 &&
+            (laughter.test(q.body) ||
+              /^(それな|わかる|うお|おお|えっ|マジ|やば|きた|来た|かわい|すご|つよ|ほんま|せや|ファッ)|[！？!]{2,}/i.test(
+                q.body,
+              ));
         const shared = [...terms.get(q.id)!].some((w) => context.has(w) && distinctive(w));
-        if (!quick && !shared) continue;
+        // Allow one consecutive follow-up on a new phrase introduced by a root-related reply.
+        const continuation =
+          quoteThread &&
+          adjacent &&
+          bridge &&
+          [...terms.get(q.id)!].some(
+            (w) => w.length >= 3 && distinctive(w) && bridge?.has(w) && /^[一-龠ァ-ヴー]+$/.test(w),
+          );
+        if (!quick && !shared && !continuation) continue;
+        if (quoteThread) {
+          bridge = shared ? terms.get(q.id) : undefined;
+          shortRun = shared || continuation ? 0 : shortRun + 1;
+        }
         if (q.id <= p.id + 25 && nearby < 10 && selected.size < 14) {
           selected.add(q.id);
           nearby++;
         }
-      } else for (const word of terms.get(q.id)!) context.add(word);
+      } else {
+        bridge = undefined;
+        shortRun = 0;
+        for (const word of terms.get(q.id)!) context.add(word);
+      }
       const gap = q.time != null && last.time != null ? Math.max(0, q.time - last.time) : 0;
       density += 1 / Math.sqrt(q.id - last.id) / (1 + gap / 120000);
       reactions++;
@@ -260,7 +287,6 @@ export function prepareTopics(posts: Post[], vtuber = false) {
         }
       }
     }
-    const quoted = /@\w+\s*[(（]\d{4}\//.test(p.body) && /https?:/.test(p.body);
     // Explicit replies to a reaction are stronger evidence than another nearby aside.
     for (const id of [...selected]) {
       if (chain.has(id)) continue;
@@ -275,7 +301,7 @@ export function prepareTopics(posts: Post[], vtuber = false) {
     // Do not propagate vocabulary from inferred reactions into a new topic.
     if (vtuber && selected.size < 10) {
       const target = 10;
-      const local = sorted.slice(index + 1, index + (official ? 81 : 41));
+      const local = sorted.slice(index + 1, index + (official || quoteThread ? 81 : 41));
       for (const q of local) {
         if (selected.size >= target) break;
         if (selected.has(q.id) || /https?:/.test(q.body)) continue;
@@ -309,7 +335,28 @@ export function prepareTopics(posts: Post[], vtuber = false) {
     const continued = previous.some((q) =>
       [...terms.get(q.id)!].some((w) => distinctive(w) && terms.get(p.id)!.has(w)),
     );
+    const text = p.body.replace(/https?:\/\/\S+/gi, '');
+    const responses = replies.get(p.id) ?? [];
     const features = {
+      textLength: text.replace(/\s/g, '').length,
+      agency: +/にじさんじ|NIJISANJI|ホロライブ|hololive|ぶいすぽ|ななしいんく|ネオポルテ|あおぎり高校/i.test(
+        text,
+      ),
+      event: +/企画|大会|コラボ|対決|決勝|対抗|グランプリ|参加型/.test(text),
+      announcement: +/お知らせ|告知|解禁|配信開始|配信予定|お披露目|本日.{0,8}時|新衣装|重大発表/.test(text),
+      goods: +/グッズ|受注|販売|発売|予約開始|再販/.test(text),
+      concert: +/ライブ(?!配信)|フェス|歌枠|公演|チケット|ワンマン|周年/.test(
+        text.replace(/ホロライブ/g, ''),
+      ),
+      freshQuote: +(quoted && !continued),
+      pause:
+        index && p.time && sorted[index - 1].time
+          ? Math.min(300, Math.max(0, p.time - sorted[index - 1].time!) / 1000)
+          : 0,
+      replyLaughs: responses.filter((q) => laughter.test(q.body)).length,
+      substantive: responses.filter((q) => q.body.replace(/>>\d+|https?:\/\/\S+|\s/g, '').length >= 12)
+        .length,
+      surprise: responses.filter((q) => /[！？!?]|えぇ|すご|かわい|やば|マジ/.test(q.body)).length,
       direct,
       descendants: chain.size - 1,
       depth,
@@ -413,6 +460,8 @@ export function rankTopics(
       }
       continue;
     }
+    // Lower ranks can still contribute posts to a retained story.
+    if (candidates.length >= limit) continue;
     if (
       seen.some(
         (prev) =>
@@ -426,7 +475,6 @@ export function rankTopics(
       continue;
     seen.push({ ids: selected, links, names, title, posts });
     candidates.push({ ...info, posts });
-    if (candidates.length >= limit) break;
   }
   return { threshold, aboveThreshold: ranked.length, candidates };
 }

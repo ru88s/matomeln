@@ -3,11 +3,16 @@ import { basename } from 'node:path';
 import { fetchSubject } from '../lib/jpnkn-api';
 import { collectBlogs } from './topic-extract-blog';
 
+export const training = ['10643', '10644', '10645', '10646', '10647'];
+export const holdout = ['10641', '10642'];
+
 type Thread = { number: string; key: string };
 
 // Recorded from vyoutuber2/subject.txt on 2026-12-13. The DAT remains available
 // by key even after these entries roll off the board's subject list.
 const archive = new Map([
+  ['10641', '1796469856'],
+  ['10642', '1796549462'],
   ['10643', '1796617413'],
   ['10644', '1796725922'],
   ['10645', '1796816976'],

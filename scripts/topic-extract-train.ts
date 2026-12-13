@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { fetchJpnkn } from '../lib/jpnkn-api';
 import { transform, prepareTopics, rankTopics, type Features, type Model } from '../lib/topic-extract';
-import { resolveThreads, blogPath } from './topic-extract-sources';
+import { training, resolveThreads, blogPath } from './topic-extract-sources';
 
 async function load({ number, key }: { number: string; key: string }) {
   const { posts, title } = await fetchJpnkn('vyoutuber2', key);
@@ -9,17 +9,10 @@ async function load({ number, key }: { number: string; key: string }) {
   const roots = new Set<number>(
     JSON.parse(await readFile(blogPath(number), 'utf8')).articles.map((a: { root: number }) => a.root),
   );
-  const old = rankTopics(prepareTopics(posts), undefined, 10).candidates.map((c) => c.root);
   const data = prepareTopics(posts, true);
-  const samples = data.rows.filter((c) => c.root <= Math.max(...roots));
-  console.log(
-    number,
-    '旧上位',
-    old,
-    '完全不一致',
-    old.filter((id) => !roots.has(id)),
-  );
-  return { number, roots, old, data, samples };
+  const last = Math.max(...roots);
+  const samples = data.rows.filter((c) => c.root <= last);
+  return { number, roots, data, samples };
 }
 type Thread = Awaited<ReturnType<typeof load>>;
 function fit(threads: Thread[], lambda: number, keys: (keyof Features)[]) {
@@ -59,27 +52,45 @@ function measure(t: Thread, m: Model) {
   };
 }
 async function main() {
-  const threads = await Promise.all((await resolveThreads(['10644', '10645', '10646'])).map(load));
+  const threads: Thread[] = [];
+  for (const source of await resolveThreads(training)) threads.push(await load(source));
   const keys = Object.keys(threads[0].samples[0].features) as (keyof Features)[];
-  const groups = ['hit', 'miss', 'false', 'other'];
-  console.table(
-    keys.map((k) => ({
-      k,
-      ...Object.fromEntries(
-        groups.map((group, i) => {
-          const rows = threads.flatMap((t) =>
-            t.samples.filter((c) => (t.roots.has(c.root) ? 0 : 2) + (t.old.includes(c.root) ? 0 : 1) === i),
-          );
-          return [
-            group + rows.length,
-            +(rows.reduce((s, c) => s + c.features[k], 0) / rows.length).toFixed(3),
-          ];
-        }),
-      ),
-    })),
+  const genre: (keyof Features)[] = ['agency', 'event', 'announcement', 'goods', 'concert'];
+  const context: (keyof Features)[] = [
+    'textLength',
+    'freshQuote',
+    'pause',
+    'replyLaughs',
+    'substantive',
+    'surprise',
+  ];
+  const base = keys.filter((k) => !genre.includes(k) && !context.includes(k));
+  const compact = keys.filter(
+    (k) =>
+      ![
+        'position',
+        'early',
+        'length',
+        'score',
+        'density',
+        'depth',
+        'laughterRate',
+        'named',
+        'quoteReply',
+      ].includes(k),
   );
   const trials = [];
-  for (const set of [keys.filter((k) => !['position', 'early'].includes(k)), keys])
+  for (const [variant, set] of Object.entries({
+    baseline: base,
+    genre: [...base, ...genre],
+    context: [...base, ...context],
+    full: keys,
+    timeless: keys.filter((k) => !['position', 'early'].includes(k)),
+    compact,
+    reactions: compact.filter((k) => !['agency', 'official', 'broadcast'].includes(k)),
+    editorial: compact.filter((k) => !['direct', 'descendants', 'hasReply'].includes(k)),
+    balanced: compact.filter((k) => !['agency', 'hasReply', 'image'].includes(k)),
+  }))
     for (const lambda of [0.3, 0.1, 0.03, 0.01, 0.003, 0.001]) {
       const models = threads.map((t) =>
         fit(
@@ -93,10 +104,11 @@ async function main() {
           measure(t, { ...models[i], breadth: (models[i].breadth ?? 0) + bonus }),
         );
         trials.push({
+          variant,
           set,
           lambda,
           bonus,
-          mean: folds.reduce((s, f) => s + f.mean, 0) / 3,
+          mean: folds.reduce((s, f) => s + f.mean, 0) / folds.length,
           folds,
           near: folds.reduce((s, f) => s + f.near, 0),
           min: Math.min(...folds.map((f) => f.near)),
@@ -106,11 +118,15 @@ async function main() {
     }
   trials.sort(
     (a, b) =>
-      b.near - a.near || b.min - a.min || b.exact - a.exact || Math.abs(a.mean - 10) - Math.abs(b.mean - 10),
+      b.near - a.near ||
+      b.min - a.min ||
+      Number(b.mean >= 7.2) - Number(a.mean >= 7.2) ||
+      b.exact - a.exact ||
+      Math.abs(a.mean - 10) - Math.abs(b.mean - 10),
   );
   console.table(
     trials
-      .slice(0, 8)
+      .filter((trial, i, all) => all.findIndex((t) => t.variant === trial.variant) === i)
       .map(({ set, folds, ...x }) => ({
         ...x,
         position: set.includes('position'),
@@ -122,6 +138,20 @@ async function main() {
   model.breadth = (model.breadth ?? 0) + best.bonus;
   if (!Object.values(model).every(Number.isFinite)) throw Error('invalid model');
   console.table(threads.map((t) => ({ number: t.number, ...measure(t, model) })));
+  await writeFile(
+    'output/topic-extract-trial/cv.json',
+    JSON.stringify(
+      {
+        variant: best.variant,
+        lambda: best.lambda,
+        bonus: best.bonus,
+        folds: best.folds.map((f, i) => ({ number: threads[i].number, ...f })),
+        model,
+      },
+      null,
+      2,
+    ),
+  );
   await writeFile('lib/topic-model.json', JSON.stringify(model, null, 2) + '\n');
 }
 main().catch((e) => {

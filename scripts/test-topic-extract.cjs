@@ -5,7 +5,11 @@ const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) =>
   module._compile(
     ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-      compilerOptions: { esModuleInterop: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+      compilerOptions: {
+        esModuleInterop: true,
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.CommonJS,
+      },
     }).outputText,
     filename,
   );
@@ -245,4 +249,43 @@ test('公式告知は別件への返信を避け、アンカーなしの共通�
     a.posts.map((p) => p.id),
     [20, 55, 56, 57, 58, 59, 60],
   );
+});
+
+test('引用直後の短い反応と同じ話題の連続レスを拾い、語彙の連鎖と別件を止める', () => {
+  const posts = [
+    '星屑演奏会 @author (2026/12/01) https://x.com/author/status/2',
+    '草',
+    'えぇ…',
+    '星屑演奏会でオルガン使うのか',
+    'オルガンなら教会音楽だな',
+    '教会音楽といえば海外旅行',
+    '野球の結果に草',
+    '草',
+  ].map((body, i) => post(20 + i, body));
+  const root = extractTopics(posts, true).candidates.find((c) => c.root === 20);
+  assert.deepEqual(
+    root.posts.map((p) => p.id),
+    [20, 21, 22, 23, 24],
+  );
+});
+
+test('告知と返信の特徴量はURLや別件の草を除外する', () => {
+  const { prepareTopics } = require('../lib/topic-extract.ts');
+  const posts = [
+    post(20, 'ホロライブ 新衣装お披露目 https://example.com/グッズ'),
+    post(21, '別件で草'),
+    post(22, '>>20 えぇ！？'),
+  ];
+  const f = prepareTopics(posts, true).rows[0].features;
+  assert.deepEqual(
+    [f.agency, f.announcement, f.concert, f.goods, f.replyLaughs, f.surprise],
+    [1, 1, 0, 0, 0, 1],
+  );
+});
+
+test('引用から90秒超または連番でない短い反応は補わない', () => {
+  const first = { ...post(20, '星屑演奏会 @author (2026/12/01) https://x.com/author/status/2'), time: 100 };
+  for (const reaction of [{ ...post(21, '草'), time: 90101 }, post(22, 'えぇ…')]) {
+    assert.deepEqual(extractTopics([first, reaction], true).candidates[0].posts, [first]);
+  }
 });
