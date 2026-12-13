@@ -42,3 +42,4 @@ next-env.d.ts
 
 # development api symlink
 /app/api
+/output/
