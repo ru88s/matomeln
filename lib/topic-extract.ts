@@ -24,6 +24,9 @@ function noise({ id, body }: Post) {
 
 export const weights = {
   direct: 4,
+  breadth: 2.4,
+  quote: 4,
+  official: 2,
   namedSource: 1.5,
   replyPenalty: 1.5,
   link: 2,
@@ -88,6 +91,33 @@ function urls(body: string) {
   });
 }
 
+// A quoted announcement and a later personal post often have unrelated URLs.
+export function sameStory(a: Post[], b: Post[]) {
+  if (Math.abs(a[0].id - b[0].id) > 100) return false;
+  const names = topicNames(a[0].body.replace(/\s/g, ''));
+  if (!topicNames(b[0].body.replace(/\s/g, '')).some((n) => names.includes(n))) return false;
+  const keywords = (posts: Post[]) =>
+    new Set(
+      posts
+        .flatMap(
+          (p) =>
+            p.body
+              .normalize('NFKC')
+              .replace(linkPattern, '')
+              .replace(/@\w+|#\S+|>>\d+|\d{4}\/\d+\/\d+/g, '')
+              .match(/\d+(?:万|億|兆|垓|倍|連|枚|点)|[ァ-ヴー]{3,}|[一-龠]{2,}/g) ?? [],
+        )
+        .filter(
+          (w) =>
+            !names.some((n) => n.includes(w)) &&
+            !/^(グッズ|カードショップ|チャンネル|イベント|ライブ|ゲーム|コラボ)$/.test(w) &&
+            !/^(公式|配信|今日|明日|動画|ライバー|自分|時間|本人|告知|公開|開始|予定)$/.test(w),
+        ),
+    );
+  const left = keywords(a);
+  return [...keywords(b)].some((w) => left.has(w));
+}
+
 export function extractTopics(posts: Post[]) {
   const sorted = posts.filter((p) => !noise(p)).sort((a, b) => a.id - b.id);
   const replies = new Map<number, Post[]>();
@@ -102,6 +132,14 @@ export function extractTopics(posts: Post[]) {
       replies.set(id, children);
     }
   }
+  const frequency = new Map<string, number>();
+  for (const words of terms.values()) for (const w of words) frequency.set(w, (frequency.get(w) ?? 0) + 1);
+  const distinctive = (w: string) =>
+    (frequency.get(w) ?? 0) <= 18 &&
+    /[一-龠ァ-ヴ]/.test(w) &&
+    !/^(にじ|さんじ|ホロ|公式|ゲーム|コラボ|ライブ配信|配信|イベント|チャンネル|ライバー|難しい|昨日|明日|本日|最新|最近|大手|グッズ|カード$)/.test(
+      w,
+    );
   const chains = sorted.map((p, index) => {
     const direct = replies.get(p.id)?.length ?? 0;
     const link = /https?:\/\//i.test(p.body);
@@ -113,7 +151,7 @@ export function extractTopics(posts: Post[]) {
     const chain = new Set([p.id]);
     let level = [p],
       depth = 0;
-    while (level.length && depth < 3) {
+    while (level.length && depth < 6) {
       level = level
         .flatMap((parent) => replies.get(parent.id) ?? [])
         .filter((child) => {
@@ -131,7 +169,7 @@ export function extractTopics(posts: Post[]) {
   );
   const ranked = chains
     .map(({ p, index, chain, base, direct, depth }) => {
-      const selected = new Set([...chain].slice(0, 40));
+      const selected = new Set([...chain].slice(0, 14));
       const context = new Set(terms.get(p.id));
       let nearby = 0,
         density = 0,
@@ -152,9 +190,9 @@ export function extractTopics(posts: Post[]) {
               /^(それな|わかる|うお|おお|えっ|マジ|やば|きた|来た|かわい|すご|つよ|ほんま|せや|ファッ)|[！？!]{2,}/i.test(
                 q.body,
               ));
-          const shared = [...terms.get(q.id)!].some((w) => context.has(w));
+          const shared = [...terms.get(q.id)!].some((w) => context.has(w) && distinctive(w));
           if (!quick && !shared) continue;
-          if (q.id <= p.id + 25 && nearby < 10 && selected.size < 40) {
+          if (q.id <= p.id + 25 && nearby < 10 && selected.size < 14) {
             selected.add(q.id);
             nearby++;
           }
@@ -165,9 +203,79 @@ export function extractTopics(posts: Post[]) {
         if (laughter.test(q.body)) laughs++;
         last = q;
       }
+      // Beyond a boundary, require a distinctive phrase from the root or its replies.
+      const vocabulary = new Set<string>();
+      for (const id of selected)
+        if (chain.has(id))
+          for (const w of terms.get(id)!) {
+            if (!distinctive(w)) continue;
+            if ((frequency.get(w) ?? 0) <= 14) vocabulary.add(w);
+          }
+      const related =
+        base < threshold
+          ? []
+          : sorted
+              .slice(Math.max(0, index - 8), index + 101)
+              .flatMap((q) => {
+                if (
+                  selected.has(q.id) ||
+                  boundaries.has(q.id) ||
+                  anchored.has(q.id) ||
+                  Math.abs(q.id - p.id) > 100
+                )
+                  return [];
+                const distance = Math.abs(q.id - p.id);
+                const hits = [...terms.get(q.id)!].filter((w) => vocabulary.has(w));
+                if (!hits.length || (distance > 20 && !hits.some((w) => w.length >= 3))) return [];
+                if (/https?:/.test(q.body) && !hits.some((w) => w.length >= 4 && /^[ァ-ヴー一-龠]+$/.test(w)))
+                  return [];
+                if (
+                  distance > 60 &&
+                  !hits.some(
+                    (w) => w.length >= 4 && /^[一-龠ァ-ヴー]+$/.test(w) && (frequency.get(w) ?? 0) <= 8,
+                  )
+                )
+                  return [];
+                if (
+                  distance > 20 &&
+                  hits.length < 3 &&
+                  !hits.some((w) => w.length >= 4 && /^[ァ-ヴー一-龠]+$/.test(w))
+                )
+                  return [];
+                return [{ q, strength: Math.min(6, hits.length) / Math.sqrt(distance) }];
+              })
+              .sort((a, b) => b.strength - a.strength);
+      let before = 0;
+      for (const { q } of related) {
+        if (selected.size >= 12) break;
+        if (q.id < p.id && before++ >= 2) continue;
+        selected.add(q.id);
+        nearby++;
+        for (const child of replies.get(q.id) ?? []) {
+          if (selected.size >= 12) break;
+          if (child.id > p.id && !selected.has(child.id)) {
+            selected.add(child.id);
+            nearby++;
+          }
+        }
+      }
+      const quoted = /@\w+\s*[(（]\d{4}\//.test(p.body) && /https?:/.test(p.body);
+      // Explicit replies to a reaction are stronger evidence than another nearby aside.
+      for (const id of [...selected]) {
+        if (chain.has(id)) continue;
+        for (const child of replies.get(id) ?? []) {
+          if (selected.size >= 14) break;
+          if (child.id > p.id && !selected.has(child.id)) {
+            selected.add(child.id);
+            nearby++;
+          }
+        }
+      }
       const laughterRate = laughs / Math.max(1, reactions);
       const score =
         base +
+        (quoted && direct ? weights.quote + (/公式|official/i.test(p.body) ? weights.official : 0) : 0) +
+        (direct && !anchored.has(p.id) ? Math.max(0, Math.min(9, selected.size - 3)) * weights.breadth : 0) +
         (base >= weights.link && /https?:/.test(p.body) && (group([p]) || topicNames(p.body).length)
           ? weights.namedSource
           : 0) -
@@ -180,9 +288,17 @@ export function extractTopics(posts: Post[]) {
     })
     .filter((c) => c.score >= threshold && c.selected.size >= 2)
     .sort((a, b) => b.score - a.score || a.root - b.root);
-  const seen: { ids: Set<number>; links: string[]; names: string[]; title: string }[] = [];
+  const byId = new Map(sorted.map((q) => [q.id, q]));
+  const seen: { ids: Set<number>; links: string[]; names: string[]; title: string; posts: Post[] }[] = [];
   const candidates = [];
   for (const { selected, body, ...info } of ranked) {
+    const posts = [
+      byId.get(info.root)!,
+      ...[...selected]
+        .filter((id) => id !== info.root)
+        .sort((a, b) => a - b)
+        .map((id) => byId.get(id)!),
+    ];
     const links = urls(body);
     const names = [...new Set(topicNames(body))];
     const title =
@@ -192,6 +308,24 @@ export function extractTopics(posts: Post[]) {
         .split('\n')
         .find((s) => s.length >= 8)
         ?.slice(0, 60) ?? '';
+    const same = seen.find((prev) => sameStory(posts, prev.posts));
+    if (same) {
+      // Retain the second source and its direct replies as a unit when space permits.
+      if (same.posts.length <= 12) {
+        for (const post of posts) {
+          if (same.posts.length >= 14) break;
+          if (
+            !same.ids.has(post.id) &&
+            (post.id === info.root || anchors(post.body, post.id - 1).includes(info.root))
+          ) {
+            same.ids.add(post.id);
+            same.posts.push(post);
+          }
+        }
+        same.posts.splice(1, same.posts.length - 1, ...same.posts.slice(1).sort((a, b) => a.id - b.id));
+      }
+      continue;
+    }
     if (
       seen.some(
         (prev) =>
@@ -203,8 +337,8 @@ export function extractTopics(posts: Post[]) {
       )
     )
       continue;
-    seen.push({ ids: selected, links, names, title });
-    candidates.push({ ...info, posts: sorted.filter((p) => selected.has(p.id)) });
+    seen.push({ ids: selected, links, names, title, posts });
+    candidates.push({ ...info, posts });
   }
   return { threshold, aboveThreshold: ranked.length, candidates };
 }

@@ -1,16 +1,9 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 
-// Reproducible crawl of the site's index around the thread's 2026-12-08/09 lifetime.
 // Matches only article source URLs, rather than guessing from titles or dates.
 const origin = 'https://vtuber-matomeruyon.blog.jp';
 const defaultKey = '1796725922';
-const firstPage = Number(process.argv[2] ?? 1);
-if (!Number.isSafeInteger(firstPage) || firstPage < 1) throw Error('開始ページは正の整数です');
-const key = process.argv[3] ?? defaultKey;
-if (!/^\d+$/.test(key)) throw Error('スレッドキーは数字で指定してください');
-const outputName = process.argv[4] ?? 'blog.json';
-if (!/^[\w.-]+\.json$/.test(outputName)) throw Error('出力ファイル名はJSONファイル名で指定してください');
-const pages = 20; // index pages 1–20: publication dates Dec 13 through Dec 8
+const pages = 20;
 const parallel = 3;
 const fetchText = async (url: string) => {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -61,7 +54,13 @@ const plain = (s: string) =>
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-async function main() {
+export async function collectBlogs(targets: { key: string; outputName: string }[], firstPage = 1) {
+  if (!Number.isSafeInteger(firstPage) || firstPage < 1) throw Error('開始ページは正の整数です');
+  for (const { key, outputName } of targets) {
+    if (!/^\d+$/.test(key)) throw Error('スレッドキーは数字で指定してください');
+    if (!/^[\w.-]+\.json$/.test(outputName)) throw Error('出力ファイル名はJSONファイル名で指定してください');
+  }
+  const keys = new Set(targets.map((t) => t.key));
   const indexes = await mapLimit(
     Array.from({ length: pages }, (_, i) => i + firstPage),
     async (page) => {
@@ -87,12 +86,19 @@ async function main() {
       console.error(`FAILED ${article.url}: ${String(error)}`);
       return null;
     }
-    // The generator's board URL is in an HTML comment inside the article body.
-    if (!new RegExp(`bbs\\.jpnkn\\.com/test/read\\.cgi/vyoutuber2/${key}(?:/|\\b)`).test(html)) return null;
     const start = html.indexOf('<div class="article-body-inner">');
-    if (start < 0) throw Error('記事本文がありません ' + article.url);
+    if (start < 0) {
+      if ([...keys].some((key) => html.includes(`/test/read.cgi/vyoutuber2/${key}/`)))
+        throw Error('記事本文がありません ' + article.url);
+      return null;
+    }
     const end = html.indexOf('<!-- /記事本文 -->', start);
     const section = html.slice(start, end > start ? end : undefined);
+    // The first source identifies the root. Later sections can quote other threads.
+    const key = section.match(
+      /掲示板URL\s*:\s*https?:\/\/bbs\.jpnkn\.com\/test\/read\.cgi\/vyoutuber2\/(\d+)\b/,
+    )?.[1];
+    if (!key || !keys.has(key)) return null;
     const comments = [
       ...section.matchAll(
         /<dt>\s*(?:<br\s*\/?\s*>\s*)*(\d{1,4})(?:\s|&nbsp;)[\s\S]*?<\/dt>\s*<dd[^>]*>([\s\S]*?)<\/dd>/gi,
@@ -100,11 +106,9 @@ async function main() {
     ]
       .map((m) => ({ id: Number(m[1]), body: plain(m[2]) }))
       .filter((x) => x.id > 0 && x.id <= 1000);
-    if (!comments.length) {
-      console.error(`NO COMMENTS ${article.url}`);
-      return null;
-    }
+    if (!comments.length) throw Error('先頭レスを取得できません ' + article.url);
     return {
+      key,
       ...article,
       root: comments[0].id,
       ids: comments.map((c) => c.id),
@@ -114,26 +118,34 @@ async function main() {
       topic: article.title,
     };
   });
-  const articles = results.filter((x): x is NonNullable<typeof x> => x !== null);
+  if (failed) throw Error(`記事の取得に${failed}件失敗しました。部分的な集計は保存しません。`);
   await mkdir('output/topic-extract-trial', { recursive: true });
-  await writeFile(`output/topic-extract-trial/${outputName}`, JSON.stringify({ key, articles }, null, 2) + '\n');
-  console.log(
-    JSON.stringify(
-      {
-        indexPages: indexes.length,
-        first: indexes[0].dates[0],
-        last: indexes.at(-1)?.dates.at(-1),
-        uniqueArticles: unique.length,
-        failed,
-        matched: articles.length,
-      },
-      null,
-      2,
-    ),
-  );
-  if (failed) process.exitCode = 1;
+  for (const { key, outputName } of targets) {
+    const articles = results.flatMap((item) => {
+      if (!item || item.key !== key) return [];
+      const { key: _, ...article } = item;
+      return [article];
+    });
+    if (!articles.length) throw Error(`${key} の記事なし。対象期間に合わせて開始ページを指定してください`);
+    await writeFile(
+      `output/topic-extract-trial/${outputName}`,
+      JSON.stringify({ key, articles }, null, 2) + '\n',
+    );
+    console.log({
+      key,
+      first: indexes[0].dates[0],
+      last: indexes.at(-1)?.dates.at(-1),
+      uniqueArticles: unique.length,
+      matched: articles.length,
+    });
+  }
 }
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+
+if (require.main === module)
+  collectBlogs(
+    [{ key: process.argv[3] ?? defaultKey, outputName: process.argv[4] ?? 'blog.json' }],
+    Number(process.argv[2] ?? 1),
+  ).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

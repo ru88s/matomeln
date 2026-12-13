@@ -33,7 +33,7 @@ test('リンク加点、テンプレ・AA・荒らし除外', () => {
     [6, 7],
   );
 });
-test('3段まで、近い話題語のみ追加、子候補統合、元番号順', () => {
+test('4段目も採用、近い話題語のみ追加、子候補統合、元番号順', () => {
   const posts = [
     '歌枠ライブ',
     '別件',
@@ -51,17 +51,17 @@ test('3段まで、近い話題語のみ追加、子候補統合、元番号順'
   assert.equal(result.candidates.length, 1);
   assert.deepEqual(
     result.candidates[0].posts.map((p) => p.id),
-    [10, 12, 14, 15, 16, 17, 18],
+    [10, 12, 14, 15, 16, 17, 18, 19],
   );
 });
-test('40件まで、共通返信を持つ起点は一度だけ', () => {
+test('14件まで、共通返信を持つ起点は一度だけ', () => {
   const result = extractTopics([
     post(8, '甲'),
     post(9, '乙'),
     ...Array.from({ length: 50 }, (_, i) => post(i + 10, '>>8-9')),
   ]);
   assert.equal(result.candidates.length, 1);
-  assert.equal(result.candidates[0].posts.length, 40);
+  assert.equal(result.candidates[0].posts.length, 14);
 });
 
 test('一覧・DATの改行、実体参照、欠番を保持', () => {
@@ -86,7 +86,7 @@ test('近接反応は10件まで。別の起点を越える明示返信は維持
   const root = extractTopics(posts).candidates.find((c) => c.root === 10);
   assert.deepEqual(
     root.posts.map((p) => p.id),
-    [10, 11, 12, 17, 18],
+    [10, 11, 12, 16, 17, 18],
   );
   const many = extractTopics([
     post(10, '猫'),
@@ -152,7 +152,7 @@ test('Ollamaモックでfew-shot、選別、見出しの検証と生活系を確
   assert.equal(result.title, title);
   assert.deepEqual(
     result.posts.map((p) => p.id),
-    [10, 11, 12],
+    [10, 11, 12, 13],
   );
   assert.ok((prompt.match(/【/g) || []).length >= 3);
   for (title of ['ニュース', '【にじさんじ】ダンスに反応が集まる', '【にじさんじ】' + '草'.repeat(41)]) {
@@ -190,4 +190,36 @@ test('所属が未知ならモデルの選択を許可、既知なら辞書を�
   const known = [post(10, '踊るのか'), post(11, 'ホロライブの企画だよ')];
   assert.match(chooseTitle(title, known, 'vtuber'), /^【ホロライブ】/);
   assert.ok([...fallbackTitle([post(10, '😀'.repeat(55))], 'vtuber')].length <= 40);
+});
+
+test('同一人物の別URLと共通の数値表現をまとめ、別件は残す', () => {
+  const { sameStory } = require('../lib/topic-extract.ts');
+  const original = [post(20, '公式 葉加瀬冬雪 https://x.com/a'), post(21, '>>20 パワー3兆')];
+  const other = [post(40, '葉加瀬 冬雪 攻撃力3兆 https://x.com/b'), post(41, '>>40 草')];
+  assert.ok(sameStory(original, other));
+  assert.ok(!sameStory(original, [post(42, '葉加瀬冬雪の歌枠')]));
+  const { candidates } = extractTopics([...original, ...other]);
+  assert.equal(candidates.length, 1);
+  assert.ok(candidates[0].posts.some((p) => p.id === 40));
+});
+
+test('Gemmaが2件だけ選んでも有効な8件まで補完し、親を残す', async (t) => {
+  const { edit } = require('./topic-extract-trial.ts');
+  const posts = [
+    post(20, '歌枠'),
+    post(19, '直前の歌枠'),
+    ...Array.from({ length: 9 }, (_, i) => post(21 + i, '>>20 歌枠')),
+    post(30, '>>29 草'),
+  ];
+  t.mock.method(global, 'fetch', async (_, options) => {
+    assert.match(JSON.parse(options.body).prompt, /最低8レス/);
+    return Response.json({
+      response: JSON.stringify({ title: '【雑談】歌枠やん', summary: '歌', ids: [20, 30, 999] }),
+    });
+  });
+  const result = await edit('スレ', posts);
+  assert.deepEqual(
+    result.posts.map((p) => p.id),
+    [20, 21, 22, 23, 24, 25, 29, 30],
+  );
 });
