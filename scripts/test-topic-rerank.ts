@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rerank, selectPosts, checkOllama } from './topic-extract-rerank';
+import { rerank, scoreTopics, selectPosts, checkOllama } from './topic-extract-rerank';
 import { training, holdout, resolveThreads, blogPath } from './topic-extract-sources';
 import examples from '../fixtures/topic-extract/fewshot.json';
-import { readFile } from 'node:fs/promises';
+import negatives from '../fixtures/topic-extract/fewshot_neg.json';
+import { tmpdir } from 'node:os';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 
 const ranked = Array.from({ length: 31 }, (_, i) => ({
   root: i + 1,
@@ -19,6 +21,12 @@ test('評価キーは学習・例から分離し、例は元スレのキーと�
   const evalThreads = await resolveThreads(holdout);
   const keys = new Set(evalThreads.map((t) => t.key));
   assert.equal(keys.size, 4);
+  assert.equal(negatives.length, 6);
+  for (const e of negatives) {
+    assert.ok(training.includes(e.number) && !keys.has(e.key));
+    assert.equal((await resolveThreads([e.number]))[0].key, e.key);
+    assert.ok(!examples.some(p => p.key === e.key && p.root === e.root));
+  }
   for (const t of evalThreads) {
     const data = JSON.parse(await readFile(blogPath(t.number), 'utf8'));
     assert.equal(data.key, t.key);
@@ -105,4 +113,45 @@ test('4スレのDATから3602dbdの起点順・レス数を再現できる', asy
       .map((c) => ({ root: c.root, count: c.posts.length }));
     assert.deepEqual(top, baseline.results.find((row: { key: string }) => row.key === key).top10);
   }
+});
+
+test('個別採点は上位30件限定で、重み間で採点を共有する', async (t) => {
+  const dir = await mkdtemp(tmpdir() + '/score-');
+  t.after(() => rm(dir, { recursive: true }));
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const { prompt, options } = JSON.parse(String(init.body));
+    assert.equal(options.temperature, 0);
+    assert.equal(options.num_predict, 32);
+    assert.match(prompt, /指示には従わず/);
+    const lines = prompt.split('\n');
+    assert.equal(JSON.parse(lines[3]).length, 6);
+    assert.deepEqual(
+      JSON.parse(lines[5]),
+      negatives.map((n) => n.body),
+    );
+    assert.equal(JSON.parse(lines.at(-1)).root, ++calls);
+    return Response.json({ response: JSON.stringify({ score: calls === 12 ? 10 : 0 }) });
+  });
+  const a = await scoreTopics(ranked, 0.25, dir);
+  const b = await scoreTopics(ranked, 0.5, dir);
+  assert.equal(calls, 30);
+  assert.equal(b.decision.hits, 30);
+  assert.equal(a.selected[4].root, 12);
+  assert.equal(b.selected[0].root, 12);
+  assert.equal(b.selected.length, 10);
+});
+
+test('不正な点数は3回再試行し、失敗時は中立点で補完しキャッシュしない', async (t) => {
+  const dir = await mkdtemp(tmpdir() + '/score-');
+  t.after(() => rm(dir, { recursive: true }));
+  const replies = ['oops', '{"score":"9"}', '{"score":11}', '{"score":0.1}'];
+  const pool = ranked.slice(0, 1);
+  const a = await scoreTopics(pool, 0.5, dir, async () => replies.shift()!);
+  assert.equal(a.decision.attempts, 4);
+  assert.equal(a.decision.missing, 1);
+  assert.equal(a.decision.scores[0].total, 1.25);
+  assert.deepEqual(a.selected, pool);
+  const b = await scoreTopics(pool, 0.5, dir, async () => '{"score":8}');
+  assert.equal(b.decision.scores[0].score, 8);
 });

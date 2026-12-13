@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { checkOllama, rerank, selectPosts } from './topic-extract-rerank';
+import { checkOllama, rerank, scoreTopics, selectPosts } from './topic-extract-rerank';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { parseDat, fetchJpnkn } from '../lib/jpnkn-api';
 import { extractTopics, sameStory, similarTitles } from '../lib/topic-extract';
@@ -26,6 +26,7 @@ function measure(
   candidates: ReturnType<typeof extractTopics>['candidates'],
   mode: string,
   seconds: number | null = null,
+  scoring: number | null = null,
 ) {
   const top = candidates.slice(0, 10).map(({ root, posts }) => ({
     root,
@@ -56,6 +57,8 @@ function measure(
     カバー率: top10.coverage3,
     平均: mean10,
     中央値: counts.length ? (counts[mid] + counts[Math.floor((counts.length - 1) / 2)]) / 2 : null,
+    '採点秒/スレ': scoring === null ? null : +scoring.toFixed(3),
+    '採点秒/本': scoring === null || !top.length ? null : +(scoring / top.length).toFixed(3),
     'Gemma秒/本': seconds === null || !top.length ? null : +(seconds / top.length).toFixed(3),
     '10以上': tenOrMore10,
     '8未満': top.filter((a) => a.count < 8).length,
@@ -84,12 +87,19 @@ async function main() {
     allowPositionals: true,
     options: {
       rerank: { type: 'string', default: 'none' },
+      'score-weight': { type: 'string' },
       threads: { type: 'string' },
       'no-llm': { type: 'boolean' },
     },
   });
   const mode = values.rerank;
-  if (mode !== 'none' && mode !== 'gemma' && mode !== 'blend') throw Error('--rerank=none|gemma|blend');
+  if (mode !== 'none' && mode !== 'gemma' && mode !== 'blend' && mode !== 'score')
+    throw Error('--rerank=none|gemma|blend|score');
+  const w = values['score-weight'];
+  if (mode === 'score' ? w !== '0.25' && w !== '0.5' : w !== undefined)
+    throw Error('--rerank=score 専用の必須指定 --score-weight=0.25|0.5');
+  const weight = w === '0.5' ? 0.5 : 0.25;
+  const label = mode === 'score' ? 'score_' + weight : mode;
   if (values['no-llm'] && mode !== 'none') throw Error('--no-llm は none 専用です');
   const names = [...positionals, ...(values.threads?.split(',') ?? [])];
   const threads = (await resolveThreads(names.length ? names : holdout)).filter((t) => t.number !== '10648');
@@ -111,17 +121,26 @@ async function main() {
     results.push(measure(input, candidates, 'none'));
     if (mode === 'none') continue;
     const start = performance.now();
-    const { selected, decision } = await rerank(candidates, mode);
+    const { selected, decision } =
+      mode === 'score'
+        ? await scoreTopics(candidates, weight, directory + '/score-cache')
+        : await rerank(candidates, mode);
+    const scoring = mode === 'score' ? (performance.now() - start) / 1000 : null;
     if (decision.missing)
-      console.warn(thread.number, 'Gemma選出不足', decision.missing, '件。既存順位で補完');
+      console.warn(
+        thread.number,
+        'Gemma不足',
+        decision.missing,
+        mode === 'score' ? '件。5点で補完' : '件。既存順位で補完',
+      );
     const edited = [];
     for (const c of selected) edited.push({ ...c, posts: await selectPosts(c) });
-    results.push({ ...measure(input, edited, mode, (performance.now() - start) / 1000), decision });
+    results.push({ ...measure(input, edited, label, (performance.now() - start) / 1000, scoring), decision });
   }
   console.table(results.map((r) => ({ スレ: r.number, ...r.metrics })));
   const html = `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>起点と見出しの比較</title>
 <style>body{max-width:1160px;margin:auto;padding:2rem;font:16px/1.7 system-ui;color:#192f42}table{border-collapse:collapse;white-space:nowrap;width:100%}th,td{padding:.6rem;border-bottom:1px solid #ccd}th{background:#edf7f7}td{text-align:right}section{overflow:auto}a{color:#006566}article{padding:1rem 0;border-bottom:1px solid #ccd}p{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style>
-<h1>上位10本の比較 · ${mode === 'none' ? 'none' : 'none / ' + mode}</h1><p>10648 進行中のため除外</p><p>近接とカバー率は±3レス。カバー率の分母は収集した記事数。重複は自動判定。見出しは抽出例。</p>
+<h1>上位10本の比較 · ${mode === 'none' ? 'none' : 'none / ' + label}</h1><p>10648 進行中のため除外</p><p>近接とカバー率は±3レス。カバー率の分母は収集した記事数。重複は自動判定。見出しは抽出例。</p>
 ${cv}
 ${[...new Set(results.map((r) => r.metrics.区分))]
   .map(
@@ -158,7 +177,7 @@ ${a.matches.map((m) => `対象 #${m.root} ${h(m.title)}`).join('<br>') || '近�
   )
   .join('')}</html>`;
   const json = JSON.stringify(results, null, 2);
-  for (const name of ['summary_rerank', mode === 'none' ? 'summary' : 'summary_rerank_' + mode]) {
+  for (const name of ['summary_rerank', mode === 'none' ? 'summary' : 'summary_rerank_' + label]) {
     await writeFile(directory + '/' + name + '.html', html);
     await writeFile(directory + '/' + name + '.json', json);
   }
