@@ -1,6 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+import { resolve } from 'node:path';
+import baseline from '../lib/topic-model.json';
+import { loadDataset, newestThreads, prepareThread, type Thread } from './topic-extract-data';
 import { fetchJpnkn } from '../lib/jpnkn-api';
-import { transform, prepareTopics, rankTopics, type Features, type Model } from '../lib/topic-extract';
+import { transform, rankTopics, type Features, type Model } from '../lib/topic-extract';
 import { training, resolveThreads, blogPath } from './topic-extract-sources';
 
 async function load({ number, key }: { number: string; key: string }) {
@@ -12,17 +16,6 @@ async function load({ number, key }: { number: string; key: string }) {
   return prepareThread(number, posts, roots);
 }
 
-export function prepareThread(
-  number: string,
-  posts: Parameters<typeof prepareTopics>[0],
-  roots: Set<number>,
-) {
-  const data = prepareTopics(posts, true);
-  const last = Math.max(...roots);
-  const samples = data.rows.filter((c) => c.root <= last);
-  return { number, roots, data, samples };
-}
-export type Thread = ReturnType<typeof prepareThread>;
 export function fit(threads: Thread[], lambda: number, keys: (keyof Features)[]) {
   const samples = threads.flatMap((t) =>
     t.samples.map((c) => ({ y: +t.roots.has(c.root), x: keys.map((k) => transform(c.features[k])) })),
@@ -60,6 +53,28 @@ export function measure(t: Thread, m: Model) {
   };
 }
 async function main() {
+  const { values } = parseArgs({
+    options: { 'train-n': { type: 'string' }, out: { type: 'string' } },
+  });
+  const size = values['train-n'];
+  const out =
+    values.out ?? (size === undefined ? 'lib/topic-model-cv.json' : `lib/topic-model-${Number(size)}.json`);
+  if (resolve(out) === resolve('lib/topic-model.json')) throw Error('基準モデルは上書きできません');
+  if (size !== undefined) {
+    const { pool } = await loadDataset();
+    const ids = newestThreads([...pool.keys()], Number(size));
+    const model = fit(
+      ids.map((id) => pool.get(id)!),
+      0.03,
+      Object.keys(baseline) as (keyof Features)[],
+    );
+    if (!Object.values(model).every(Number.isFinite)) throw Error('invalid model');
+    await writeFile(out, JSON.stringify(model, null, 2) + '\n');
+    console.log(out, ids.join(','));
+    return;
+  }
+  // Original five-thread cross-validation.
+
   const threads: Thread[] = [];
   for (const source of await resolveThreads(training)) threads.push(await load(source));
   const keys = Object.keys(threads[0].samples[0].features) as (keyof Features)[];
@@ -160,7 +175,7 @@ async function main() {
       2,
     ),
   );
-  await writeFile('lib/topic-model.json', JSON.stringify(model, null, 2) + '\n');
+  await writeFile(out, JSON.stringify(model, null, 2) + '\n');
 }
 if (require.main === module)
   main().catch((e) => {

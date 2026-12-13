@@ -11,6 +11,7 @@ import {
 } from '../lib/topic-title';
 import { benchmark } from './topic-extract-metrics';
 import { similarTitles, anchors, extractTopics, type Post } from '../lib/topic-extract';
+import { loadTopicModel, resolveModelFile } from './topic-model-file';
 
 export const directory = 'output/topic-extract-trial';
 export const escapeHtml = (s: string) =>
@@ -45,9 +46,9 @@ export async function main(args = process.argv.slice(2), output = directory) {
       llm: { type: 'boolean' },
       limit: { type: 'string', default: '10' },
       'no-llm': { type: 'boolean' },
+      'model-file': { type: 'string' },
     },
   });
-  const run = new OllamaRun(values);
   const limit = Number(values.limit);
   const match = arg?.match(/^https?:\/\/bbs\.jpnkn\.com\/test\/read\.cgi\/(\w+)\/(\d+)/);
   const life = /^https?:\/\/[\w.-]+\.5ch\.(net|io)\//.test(arg);
@@ -62,6 +63,8 @@ export async function main(args = process.argv.slice(2), output = directory) {
     throw Error(
       'Usage: npx tsx scripts/topic-extract-trial.ts <threadURL | board key> [--no-llm] [--limit N]',
     );
+  const model = await loadTopicModel(resolveModelFile(values['model-file']));
+  const run = new OllamaRun(values);
   const inputKey = life ? arg.split('/').filter(Boolean).at(-1)! : (match?.[2] ?? key);
   run.beginThread(inputKey);
   const signal = run.inputSignal();
@@ -72,7 +75,7 @@ export async function main(args = process.argv.slice(2), output = directory) {
     if (!signal?.aborted) throw error;
     return { key: inputKey, title: 'スレ取得中に時間上限に到達', url: '', posts: [] };
   });
-  const { candidates, ...stats } = extractTopics(posts, style === 'vtuber');
+  const { candidates, ...stats } = extractTopics(posts, style === 'vtuber', model);
   const articles: (Awaited<ReturnType<typeof edit>> & { root: number; seconds: number | null })[] = [];
   const durations: number[] = [];
   const ranking = candidates.map((c) => ({ root: c.root, count: c.posts.length }));

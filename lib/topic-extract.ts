@@ -1,4 +1,4 @@
-import model from './topic-model.json';
+import model from './topic-model-30.json';
 import { group, topicNames } from './topic-title';
 export type Post = { id: number; body: string; time?: number };
 export const threshold = 6;
@@ -479,6 +479,6 @@ export function rankTopics(
   return { threshold, aboveThreshold: ranked.length, candidates };
 }
 
-export function extractTopics(posts: Post[], vtuber = false) {
-  return rankTopics(prepareTopics(posts, vtuber), vtuber ? model : undefined);
+export function extractTopics(posts: Post[], vtuber = false, weights: Model = model) {
+  return rankTopics(prepareTopics(posts, vtuber), vtuber ? weights : undefined);
 }

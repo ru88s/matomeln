@@ -2,6 +2,35 @@
 
 CLI専用。起点を先頭に置き、引用と照合できるよう表示番号と本文のアンカーは元の番号を保持する。ブログへの投稿処理はない。
 
+## 学習スレ数による重みの選定（2026年12月13日）
+
+このブランチの既定は `lib/topic-model-30.json`。eval と trial は `--model-file <path>`、`TOPIC_MODEL_FILE`、既定の順に重みを選ぶ。基準の `lib/topic-model.json` は保存した。以下の過去の記録で「現行5」はこの基準を指す。LLM設定は gemma4:12b のまま、今回の比較では呼び出さない。
+
+学習曲線と同じ compact、正則化0.03、加点なしで固定。curve の10記事以上の対象をスレ番号降順で先頭からN本選び、各組の全スレで1回ずつ学習した。20本は10621以上、30本は10611以上、41本は10600以上の全件。10630・10633・10639はデータに含まれず、評価4本と10648は除外。評価用DATキーと重複する学習データも拒否する。
+
+各欄は上位10件の近接（±3）／完全一致数。カバー率は対象記事のうち上位10件の起点から±3以内に入る記事の割合で、合計では全対象記事を分母にする。
+
+|学習数|10641|10642|10640|10638|合計（40件）|悪化スレ数|
+|---|---|---|---|---|---|---|
+|基準5|7/7|3/3|7/7|9/8|26/25|—|
+|20|7/7|5/5|7/7|9/8|28/27|0|
+|30|7/7|5/5|7/7|9/8|28/27|0|
+|41|7/7|4/4|7/7|9/8|27/26|0|
+
+基準の近接26/40・完全25/40を再現。近接合計が基準を超え、悪化が1スレ以内の候補は3つとも該当した。最高の20本と30本は同点なので、学習数の多い30本を採用。改善は10642に集中しており、他のスレへの効果は未確認。
+
+Mac miniでの再評価は以下の最後のコマンドだけでよい。再学習する場合はGit管理外の `fixtures/topic-extract/curve/` 一式も必要。
+
+```sh
+export PATH="$HOME/.local/node-v24.22.1/bin:$PATH"
+for n in 20 30 41; do
+  npx tsx scripts/topic-extract-train.ts --train-n "$n" --out "lib/topic-model-$n.json"
+done
+npx tsx scripts/topic-extract-weights.ts
+```
+
+比較は内部で各重みを明示し、`--rerank=none` で評価して `output/topic-extract-trial/weights_compare.{html,json}` に保存する。単独評価の例は `npx tsx scripts/topic-extract-eval.ts --rerank=none --model-file lib/topic-model.json`。trial でLLMを止めるには `--no-llm` を付ける。
+
 ## モデル比較と学習曲線（2026年12月13日）
 
 Mac miniでは下記の評価を1回ずつ実行する。評価の既定は10641、10642、10640、10638。モデルを切り替えるときは前のモデルが解放されたことを確認する。モデルの取得やサーバー起動は行わない。
@@ -222,7 +251,7 @@ npx tsx scripts/topic-extract-eval.ts
 
 ### 再現手順
 
-学習は lib/topic-model.json を上書きする。通常の確認は学習スレだけを指定。引数なしの評価はホールドアウトも含み、summary.html と summary.json を更新する。
+引数なしの旧5本の交差検証は lib/topic-model-cv.json に保存する。通常の確認は学習スレだけを指定。引数なしの評価はホールドアウトも含み、summary.html と summary.json を更新する。
 
 ```sh
 export PATH="$HOME/.local/node-v24.22.1/bin:$PATH"

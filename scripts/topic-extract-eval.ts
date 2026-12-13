@@ -7,8 +7,8 @@ import { extractTopics, sameStory, similarTitles } from '../lib/topic-extract';
 import { fallbackTitle } from '../lib/topic-title';
 import { evaluate } from './topic-extract-metrics';
 import { directory, escapeHtml as h } from './topic-extract-trial';
-import model from '../lib/topic-model.json';
 import { training, holdout, blogPath, ensureBlogs, resolveThreads } from './topic-extract-sources';
+import { loadTopicModel, resolveModelFile } from './topic-model-file';
 
 type Target = { root: number; title: string; url: string };
 async function load({ number, key }: { number: string; key: string }) {
@@ -66,10 +66,10 @@ function measure(
     重複: articles.filter((a) => a.duplicateOf !== undefined).length,
     'U+FFFD': (JSON.stringify(top).match(/\uFFFD/g) ?? []).length,
   };
-  return { number, key, metrics, articles };
+  return { number, key, targetCount: targets.length, metrics, articles };
 }
 
-async function cvTable() {
+async function cvTable(model: Awaited<ReturnType<typeof loadTopicModel>>) {
   const raw = await readFile(directory + '/cv.json', 'utf8').catch((e) => {
     if (e.code !== 'ENOENT') throw e;
   });
@@ -93,8 +93,10 @@ export async function main(args = process.argv.slice(2), output = directory) {
       'score-weight': { type: 'string' },
       threads: { type: 'string' },
       'no-llm': { type: 'boolean' },
+      'model-file': { type: 'string' },
     },
   });
+  const model = await loadTopicModel(resolveModelFile(values['model-file']));
   const run = new OllamaRun(values);
   const mode = values.rerank;
   if (mode !== 'none' && mode !== 'gemma' && mode !== 'blend' && mode !== 'score')
@@ -114,7 +116,7 @@ export async function main(args = process.argv.slice(2), output = directory) {
   }
   await mkdir(output, { recursive: true });
   await ensureBlogs(threads);
-  const cv = await cvTable();
+  const cv = await cvTable(model);
   const results: (ReturnType<typeof measure> & {
     decision?: Awaited<ReturnType<typeof rerank>>['decision'];
   })[] = [];
@@ -135,7 +137,7 @@ export async function main(args = process.argv.slice(2), output = directory) {
       const scores: Record<number, number | null> = {};
       partial = { number: thread.number, edited: [], scores: mode === 'score' ? scores : undefined };
       const input = await load(thread);
-      const { candidates } = extractTopics(input.thread.posts, true);
+      const { candidates } = extractTopics(input.thread.posts, true, model);
       results.push(measure(input, candidates, 'none'));
       if (mode === 'none') {
         partial = undefined;
@@ -220,6 +222,7 @@ ${a.matches.map((m) => `対象 #${m.root} ${h(m.title)}`).join('<br>') || '近�
     await writeFile(output + '/' + file + '.html', html);
     await writeFile(output + '/' + file + '.json', json);
   }
+  return results;
 }
 if (require.main === module)
   main().catch((e) => {

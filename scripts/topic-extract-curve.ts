@@ -1,24 +1,16 @@
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { parseDat } from '../lib/jpnkn-api';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { eligible, loadDataset, type Thread } from './topic-extract-data';
+export { eligible } from './topic-extract-data';
 import type { Features, Model } from '../lib/topic-extract';
 import baselineModel from '../lib/topic-model.json';
 import { holdout, training } from './topic-extract-sources';
-import { fit, measure, prepareThread, type Thread } from './topic-extract-train';
+import { fit, measure } from './topic-extract-train';
 
-const fixtures = 'fixtures/topic-extract';
 const output = 'output/topic-extract-trial';
 const seed = 20261213;
 const lambda = 0.03;
 const sizes = [5, 10, 15, 20];
 const denominator = holdout.length * 10;
-
-export function eligible(number: string) {
-  return (
-    /^106\d{2}$/.test(number) &&
-    !holdout.includes(number) &&
-    (Number(number) <= 10637 || number === '10639' || training.includes(number))
-  );
-}
 
 // Sample without replacement within a run. Ignore duplicate combinations, even in different orders.
 export function subsets(numbers: string[], n: number) {
@@ -38,25 +30,6 @@ export function subsets(numbers: string[], n: number) {
     if (pool.length === n) break;
   }
   return [...samples.values()];
-}
-
-type Labels = { key: string; articles: { root: number }[] };
-async function labels(dir: string, number: string): Promise<Labels> {
-  const blog = JSON.parse(await readFile(`${dir}/blog_${number}.json`, 'utf8'));
-  if (!/^\d+$/.test(blog.key) || !Array.isArray(blog.articles))
-    throw Error(`${number} の記事データが不正です`);
-  return blog;
-}
-
-async function load(dir: string, number: string, blog: Labels) {
-  const dat = await readFile(`${dir}/${number}.dat`);
-  const { posts, title } = parseDat(new TextDecoder('shift_jis').decode(dat));
-  if (title.normalize('NFKC').replace(/\s/g, '').toLowerCase() !== 'なんjvyoutuber部' + number)
-    throw Error(`${number} のDATが別スレです: ${title}`);
-  const roots = new Set(blog.articles.map((a) => a.root));
-  if (![...roots].every((r) => Number.isInteger(r) && r > 0 && r <= 1000))
-    throw Error(`${number} の起点番号が不正です`);
-  return prepareThread(number, posts, roots);
 }
 
 function evaluate(model: Model, numbers: string[], evaluation: Thread[]) {
@@ -110,24 +83,7 @@ ${sizes.map((n) => `<text x="${x(n)}" y="255" text-anchor="middle">${n}</text>`)
 }
 
 async function main() {
-  const evaluation: Thread[] = [];
-  const usedKeys = new Set<string>();
-  for (const number of holdout) {
-    const blog = await labels(fixtures, number);
-    usedKeys.add(String(blog.key));
-    evaluation.push(await load(fixtures, number, blog));
-  }
-  const dir = fixtures + '/curve';
-  const pool = new Map<string, Thread>();
-  for (const file of (await readdir(dir)).sort()) {
-    const number = file.match(/^blog_(\d+)\.json$/)?.[1];
-    if (!number || !eligible(number)) continue;
-    const blog = await labels(dir, number);
-    if (blog.articles.length < 10) continue;
-    if (usedKeys.has(String(blog.key))) throw Error(`${number} のDATキーが重複しています`);
-    usedKeys.add(String(blog.key));
-    pool.set(number, await load(dir, number, blog));
-  }
+  const { evaluation, pool } = await loadDataset();
   const numbers = [...pool.keys()];
   const baseline = summarize(training.length, [evaluate(baselineModel, training, evaluation)]);
   const rows: Row[] = [];

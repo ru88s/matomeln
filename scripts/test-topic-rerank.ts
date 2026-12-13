@@ -101,14 +101,18 @@ test('Ollamaに接続できない場合にエラーを明示', async (t) => {
 
 test('4スレのDATから3602dbdの起点順・レス数を再現できる', async () => {
   const { parseDat } = await import('../lib/jpnkn-api');
-  const { extractTopics } = await import('../lib/topic-extract');
+  const { extractTopics, prepareTopics, rankTopics } = await import('../lib/topic-extract');
+  const original = JSON.parse(await readFile('lib/topic-model.json', 'utf8'));
+  const adopted = JSON.parse(await readFile('lib/topic-model-30.json', 'utf8'));
   const baseline = JSON.parse(await readFile('fixtures/topic-extract/baseline.json', 'utf8'));
   assert.equal(baseline.results.length, holdout.length);
   for (const { number, key } of await resolveThreads(holdout)) {
     const raw = await readFile('fixtures/topic-extract/' + number + '.dat');
     const thread = parseDat(new TextDecoder('shift_jis').decode(raw));
     assert.ok(thread.title.endsWith(number));
-    const top = extractTopics(thread.posts, true)
+    const data = prepareTopics(thread.posts, true);
+    assert.deepEqual(extractTopics(thread.posts, true), rankTopics(data, adopted));
+    const top = extractTopics(thread.posts, true, original)
       .candidates.slice(0, 10)
       .map((c) => ({ root: c.root, count: c.posts.length }));
     assert.deepEqual(top, baseline.results.find((row: { key: string }) => row.key === key).top10);

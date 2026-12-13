@@ -1,3 +1,4 @@
+import { newestThreads } from './topic-extract-data';
 import { indexRoots } from './topic-extract-blog';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -38,4 +39,15 @@ test('一覧の各記事で先頭レスだけを抽出し、日時・IDの欠落
   assert.deepEqual(roots, [
     { url: 'https://vtuber-matomeruyon.blog.jp/archives/2.html', title: '記事', root: 348, stamp },
   ]);
+});
+
+test('新しい順の20・30・41本に評価4本と10648は入らず、41本で全件を使う', () => {
+  const ids = Array.from({ length: 49 }, (_, i) => String(10600 + i))
+    .filter((id) => !['10630', '10633', '10639'].includes(id));
+  const expected = ids.filter((id) => ![...holdout, '10648'].includes(id)).reverse();
+  assert.equal(expected.length, 41);
+  for (const n of [20, 30, 41]) {
+    assert.deepEqual(newestThreads([...ids, ...training], n), expected.slice(0, n));
+  }
+  assert.throws(() => newestThreads(ids, 42));
 });
