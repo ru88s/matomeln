@@ -1,7 +1,8 @@
 const origin = 'https://bbs.jpnkn.com';
 
-async function read(path: string) {
-  const res = await fetch(origin + path, { signal: AbortSignal.timeout(20000) });
+async function read(path: string, deadline?: AbortSignal) {
+  const timeout = AbortSignal.timeout(20000);
+  const res = await fetch(origin + path, { signal: deadline ? AbortSignal.any([timeout, deadline]) : timeout });
   if (!res.ok) throw Error(path + ' HTTP ' + res.status);
   return new TextDecoder('shift_jis').decode(await res.arrayBuffer());
 }
@@ -100,12 +101,12 @@ export async function fetchSubject(board: string) {
   return parseSubject(await read('/' + board + '/subject.txt'));
 }
 
-export async function fetchJpnkn(board: string, key?: string) {
+export async function fetchJpnkn(board: string, key?: string, deadline?: AbortSignal) {
   if (!key) key = (await fetchSubject(board))[0]?.key;
   if (!/^\w+$/.test(board) || !key || !/^\d+$/.test(key)) throw Error('板名・キーを確認してください');
   return {
     key,
     url: `${origin}/test/read.cgi/${board}/${key}/`,
-    ...parseDat(await read(`/${board}/dat/${key}.dat`)),
+    ...parseDat(await read(`/${board}/dat/${key}.dat`, deadline)),
   };
 }

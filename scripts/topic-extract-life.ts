@@ -1,14 +1,15 @@
 import { fetch5chThread, parse5chUrl, parseDatFile } from '../lib/5ch-api';
 
-export async function fetchLife(url: string) {
+export async function fetchLife(url: string, deadline?: AbortSignal) {
   const info = parse5chUrl(url);
   if (!info) throw Error('5ch URLを確認してください');
   const { server, board, threadKey: key } = info;
-  const thread = await fetch5chThread(url).catch(async () => {
+  const thread = await fetch5chThread(url, deadline).catch(async () => {
+    deadline?.throwIfAborted();
     // Node ではブラウザ用フォールバックの相対 URL を解決できない。
     console.warn('既存経路に接続できないため5ch.ioのDATを取得します');
     const res = await fetch(`https://${server}.5ch.io/${board}/dat/${key}.dat`, {
-      signal: AbortSignal.timeout(20000),
+      signal: deadline ? AbortSignal.any([deadline, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
     });
     if (!res.ok) throw Error('5ch DAT HTTP ' + res.status);
     return parseDatFile(new TextDecoder('shift_jis').decode(await res.arrayBuffer()), info);

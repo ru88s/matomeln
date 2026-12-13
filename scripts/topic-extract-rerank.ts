@@ -1,3 +1,4 @@
+import { OllamaRun } from './topic-extract-ollama';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import negatives from '../fixtures/topic-extract/fewshot_neg.json';
@@ -13,45 +14,8 @@ const system =
 const lengthGuide =
   '面白い流れだけ。長すぎないよう起点込み5レス前後（通常3〜8、短い公式引用は関連反応を加え4〜6、盛り上がった話題だけ8〜12）。無関係なレスで水増ししない。';
 
-async function ollama(path: string, body?: object) {
-  try {
-    const url = (process.env.OLLAMA_URL || 'http://localhost:11434').replace(/\/$/, '');
-    const res = await fetch(url + path, {
-      signal: AbortSignal.timeout(body ? 240000 : 5000),
-      ...(body && {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-    });
-    if (!res.ok) throw Error('HTTP ' + res.status);
-    return await res.json();
-  } catch (e) {
-    throw Error(
-      'Ollama に接続または生成できません。OLLAMA_URL と gemma4:12b を確認してください ' +
-        (e instanceof Error && e.message.startsWith('HTTP ') ? e.message : ''),
-    );
-  }
-}
-export async function checkOllama() {
-  const tags = (await ollama('/api/tags')) as { models?: { name: string }[] };
-  if (!tags.models?.some((m) => m.name === 'gemma4:12b'))
-    throw Error('OLLAMA_URL に gemma4:12b がありません');
-}
-function request(prompt: string, scoring = false) {
-  return {
-    model: 'gemma4:12b',
-    system,
-    prompt,
-    stream: false,
-    format: 'json',
-    think: false,
-    options: { temperature: 0, seed: 42, num_ctx: 32768, ...(scoring && { num_predict: 32 }) },
-  };
-}
-async function generate(prompt: string, scoring = false) {
-  const result = (await ollama('/api/generate', request(prompt, scoring))) as { response?: string };
-  return result.response ?? '';
+export async function checkOllama(run = new OllamaRun()) {
+  await run.check();
 }
 
 function linkType(url: string) {
@@ -89,7 +53,13 @@ function parse(raw: string) {
   }
 }
 
-export async function rerank(ranked: Candidate[], mode: 'gemma' | 'blend', ask: Generate = generate) {
+export async function rerank(
+  ranked: Candidate[],
+  mode: 'gemma' | 'blend',
+  client: Generate | OllamaRun = new OllamaRun(),
+) {
+  const ask =
+    typeof client === 'function' ? client : (prompt: string) => client.generate('rerank', prompt, system);
   const pool = ranked.slice(0, 30);
   const n = Math.min(10, pool.length);
   const prompt = [
@@ -97,9 +67,20 @@ export async function rerank(ranked: Candidate[], mode: 'gemma' | 'blend', ask: 
     'まとめブログで1本の記事になって読者が面白がる起点を選ぶ。公式告知への一言、実況の名場面、ネタや意外な反応を評価し、同じ話題を避ける。',
     lengthGuide,
     '過去の採用例（起点本文、記事タイトル、採用レス数）',
-    JSON.stringify(examples.map(({ body, title, count }) => ({ body, title, count }))),
-    '候補（rootはレス番号、directは直接返信数、anchorはアンカー有無）',
-    JSON.stringify(pool.map(describe)),
+    JSON.stringify(
+      examples.slice(0, 3).map(({ body, title, count }) => ({ body: clip(body, 70), title, count })),
+    ),
+    '候補（rootはレス番号、dは直接返信数、rは反応例、linksはリンク種別）',
+    // Keep all 30 roots in context, even when the thread contains long quotes.
+    JSON.stringify(
+      pool.map(describe).map(({ root, body, direct, reactions, links }) => ({
+        root,
+        body: clip(body, 40),
+        d: direct,
+        r: clip(reactions[0]?.body ?? '', 16),
+        links,
+      })),
+    ),
     '候補のrootだけを面白い順に重複なく' + n + '件。JSON {"roots":[整数,...],"reason":"短い選出理由"}',
   ].join('\n');
   let roots: number[] = [];
@@ -140,7 +121,12 @@ export async function rerank(ranked: Candidate[], mode: 'gemma' | 'blend', ask: 
   return { selected, decision: { roots, reason, attempts, missing: n - roots.length } };
 }
 
-export async function selectPosts({ posts, direct }: Candidate, ask: Generate = generate): Promise<Post[]> {
+export async function selectPosts(
+  { posts, direct }: Candidate,
+  client: Generate | OllamaRun = new OllamaRun(),
+): Promise<Post[]> {
+  const ask =
+    typeof client === 'function' ? client : (prompt: string) => client.generate('select', prompt, system);
   if (posts.length <= 1) return posts;
   const official = /公式|official|@\w+_info\b/i.test(posts[0].body);
   const max = direct >= 5 ? 12 : official ? 6 : 8;
@@ -148,7 +134,9 @@ export async function selectPosts({ posts, direct }: Candidate, ask: Generate = 
     system,
     lengthGuide,
     '先頭の起点、必要な返信先を含め最大' + max + '件を重要順に選ぶ。資料の番号のみ。JSON {"ids":[整数,...]}',
-    JSON.stringify(posts.map(({ id, body }) => ({ id, body: clip(body, 550) }))),
+    JSON.stringify(
+      posts.map(({ id, body }) => ({ id, body: clip(body, Math.min(550, Math.floor(2100 / posts.length))) })),
+    ),
   ].join('\n');
   let ids: number[] = [];
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -159,7 +147,7 @@ export async function selectPosts({ posts, direct }: Candidate, ask: Generate = 
     ids = values.filter((id) => posts.some((p) => p.id === id));
     if (ids.length) break;
   }
-  if (!ids.length) throw Error('Gemmaの採用番号が不正 #' + posts[0].id);
+  if (!ids.length) throw Error('モデルの採用番号が不正 #' + posts[0].id);
   let keep = [posts[0]];
   for (const id of ids) {
     const next = completeTopicSelection(posts, [...keep.map((p) => p.id), id], anchors, false);
@@ -186,17 +174,22 @@ export async function scoreTopics(
   ranked: Candidate[],
   weight: 0.25 | 0.5,
   cacheDir: string,
-  ask: Generate = (prompt) => generate(prompt, true),
+  client: Generate | OllamaRun = new OllamaRun(),
+  onScore?: (root: number, score: number | null) => void,
 ) {
+  const run = typeof client === 'function' ? new OllamaRun() : client;
+  const ask =
+    typeof client === 'function' ? client : (prompt: string) => run.generate('score', prompt, system);
   await mkdir(cacheDir, { recursive: true });
   const pool = ranked.slice(0, 30);
   const scores = [];
   let attempts = 0;
   let hits = 0;
   for (const [index, candidate] of pool.entries()) {
+    run.guard();
     const prompt = scoreGuide + '\n' + JSON.stringify(describe(candidate));
     const hash = createHash('sha256')
-      .update(JSON.stringify(request(prompt, true)))
+      .update(JSON.stringify(run.request('score', prompt, system)))
       .digest('hex');
     const path = cacheDir + '/' + hash + '.json';
     let score: number | null = null;
@@ -223,6 +216,7 @@ export async function scoreTopics(
         await writeFile(path, JSON.stringify(score));
       }
     }
+    onScore?.(candidate.root, score);
     const base = 1 - index / Math.max(1, pool.length - 1);
     scores.push({ root: candidate.root, index, score, base, total: base + weight * ((score ?? 5) / 10) });
   }

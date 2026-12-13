@@ -2,6 +2,37 @@
 
 CLI専用。起点を先頭に置き、引用と照合できるよう表示番号と本文のアンカーは元の番号を保持する。ブログへの投稿処理はない。
 
+## モデル比較と学習曲線（2026年12月13日）
+
+Mac miniでは下記の評価を1回ずつ実行する。評価の既定は10641、10642、10640、10638。モデルを切り替えるときは前のモデルが解放されたことを確認する。モデルの取得やサーバー起動は行わない。
+
+```sh
+export PATH="$HOME/.local/node-v24.22.1/bin:$PATH"
+export OLLAMA_URL=http://localhost:11434
+npx tsx scripts/topic-extract-eval.ts --model qwen3:14b --keep-alive 30s --max-seconds 600 --sleep-ms 200 --rerank=score --score-weight=0.25
+```
+
+- 重み比較は末尾を `--rerank=score --score-weight=0.5` に変更。同じモデルの有効な採点を再利用する。選別は再実行する。一括選出は `--rerank=gemma`、学習順位との併用は `--rerank=blend`。gemma は方式名で、どちらもモデルを変更できる。
+- eval と trial のモデル優先順位は `--model`、`OLLAMA_MODEL`、`gemma4:12b`。8B は `--model qwen3:8b`。既定は保持30秒、待機0ms、全体の時間制限なし。指定の秒数は1回のCLI全体に適用。think は false、温度0、コンテキスト4096。出力上限は採点32、一括選出・選別128、trialの見出し生成256トークン。入力短縮のため旧一括選出の実測値とは条件が異なる。
+- `output/topic-extract-trial/summary_rerank_score_0.25_qwen3_14b.{html,json}` などを出力。モデル名の : と / は _ に変換。直近の比較は summary_rerank にも保存する。JSONの calls は呼び出しごとの秒数（tags、再試行を含む）、callSeconds はその合計、totalSeconds は経過秒数、threadSeconds は各スレの経過秒数。待機を含む経過時間と通信時間を区別する。timedOut が true の場合は results に完了分、partial に処理中のデータを保存。途中結果を4スレの成績に含めない。
+- 学習曲線は `npx tsx scripts/topic-extract-curve.ts` で再現できる。通信・LLMは不要。出力は `output/topic-extract-trial/curve.html` と `curve.json`。現行モデルを固定基準とし、同じ特徴量（compact）、正則化0.03、加点なしで再学習する。各Nのシードは20261213＋N。異なる3組を抽出し、4スレ各上位10件、計40件に対する一致率を集計する。各回の学習番号・重み・スレ別成績は rows[].runs[] に保存する。lib/topic-model.json は変更しない。
+- 再収集が必要な場合のみ `npx tsx scripts/topic-extract-collect-curve.ts 33 190`。2026年12月13日時点の[対象ブログ](https://vtuber-matomeruyon.blog.jp/)の一覧ページ範囲で、掲載日は移動する。output/topic-extract-trial/index にページをキャッシュする。新規取得は直列で各リクエスト前に1.1秒待つ。10638の前スレリンクから10600までDATをたどり、一覧の先頭レス番号・日時（百分の一秒まで）・投稿IDが一意に一致した記事をURLで重複除去する。ヘッダー欠落や一覧外の掲載分は拾えない。10記事以上のスレを採用し、既存5スレは保存済みラベルを使用。評価4スレと10648は学習対象外。再現には fixtures/topic-extract/ 一式を使う。
+- テストは `npx tsx --test scripts/test-topic-*.ts` と下記のCJSテストを実行する。Ollama はモックのみ。
+
+### 収集結果と一致率
+
+10600〜10637の38スレ中、10630（4記事）・10633（8記事）を除く36スレを採用。既存5スレを合わせて41スレ、1,571記事。10639は今回未使用。10637は別途保存済みの個別記事56件とURL・起点番号がすべて一致した。
+
+| 学習スレ数 | 近接平均 | 最小 | 最大 | 完全平均 | 最小 | 最大 |
+|---|---:|---:|---:|---:|---:|---:|
+| 現行5（固定） | 65.0% | 65.0% | 65.0% | 62.5% | 62.5% | 62.5% |
+| 5 | 66.7% | 62.5% | 70.0% | 62.5% | 60.0% | 67.5% |
+| 10 | 65.0% | 62.5% | 67.5% | 62.5% | 62.5% | 62.5% |
+| 15 | 65.0% | 62.5% | 67.5% | 61.7% | 60.0% | 62.5% |
+| 20 | 68.3% | 67.5% | 70.0% | 65.8% | 65.0% | 67.5% |
+
+20スレでは全3組が現行を近接・完全ともに40件中1〜2件上回った。10・15スレで平均は伸びず、評価4スレ・各3組の範囲ではデータ量に比例する改善までは確認できない。
+
 ## ラウンドB（最終評価）
 
 Mac miniで両方を実行し、各方式の上位10本の近接一致を4スレ合計でnone（26/40）と比較する。両方を報告し、改善がなければ終了する。結果を見て重みを調整しない。
@@ -13,11 +44,11 @@ npx tsx scripts/topic-extract-eval.ts --threads 10641,10642,10640,10638 --rerank
 npx tsx scripts/topic-extract-eval.ts --threads 10641,10642,10640,10638 --rerank=score --score-weight=0.5
 ```
 
-上位N件（最大30）を1件ずつgemma4:12bで採点する。正例はfewshot.jsonから6件、負例はfewshot_neg.jsonの6件。負例は10644の候補のうち、収集済み46記事にレス番号が登場しないもの。評価スレは例に含めない。整数0〜10以外やJSON不正は最大3回再試行し、なお失敗なら5点とする。1位を1、最下位を0とする等間隔の順位点に W × 採点値 / 10 を加え、同点は元順位を優先。上位10本のレス選別はAと共通。
+上位N件（最大30）を1件ずつ指定モデルで採点する。正例はfewshot.jsonから6件、負例はfewshot_neg.jsonの6件。負例は10644の候補のうち、収集済み46記事にレス番号が登場しないもの。評価スレは例に含めない。整数0〜10以外やJSON不正は最大3回再試行し、なお失敗なら5点とする。1位を1、最下位を0とする等間隔の順位点に W × 採点値 / 10 を加え、同点は元順位を優先。上位10本のレス選別はAと共通。
 
-output/topic-extract-trial/ の summary_rerank.{html,json} に直近のnoneとの比較、summary_rerank_score_0.25 と summary_rerank_score_0.5 に重み別の比較を保存する。JSONのdecision.scoresに候補別内訳を記録し、補完時のscoreはnull。score-cache/ はリクエスト単位で有効な採点だけを保存し、重み間で共有する。レス選別は毎回実行する。
+output/topic-extract-trial/ の summary_rerank.{html,json} に直近のnoneとの比較、summary_rerank_score_0.25_<model> と summary_rerank_score_0.5_<model> に重み別の比較を保存する。JSONのresults[].decision.scoresに候補別内訳を記録し、補完時のscoreはnull。score-cache/ はリクエスト単位で有効な採点だけを保存し、重み間で共有する。レス選別は毎回実行する。
 
-採点秒/スレはキャッシュ参照を含む今回の採点時間。採点秒/本はそれを選出記事数で割った値。Gemma秒/本はレス選別も含む。2回目は通常30件がキャッシュに当たるため、推論速度は初回のヒット0件の計測値を使う。
+採点秒/スレはキャッシュ参照を含む今回の採点時間。採点秒/本はそれを選出記事数で割った値。LLM秒/本はレス選別も含む。2回目は通常30件がキャッシュに当たるため、推論速度は初回のヒット0件の計測値を使う。
 
 ## ラウンドA（2026年12月13日）
 
@@ -34,7 +65,7 @@ output/topic-extract-trial/ の summary_rerank.{html,json} に直近のnoneと�
 
 ### 評価の再現
 
-リポジトリ直下で実行する。fixtures/topic-extract/ に生CP932の番号.dat、blog_番号.json、起点順と件数を含む baseline.json、10643〜10647から各3例の fewshot.json を保存。学習の再実行やブログ再取得は不要。スレ指定を省略すると表の4本。none はOllama不要。gemma と blend は開始前に /api/tags で gemma4:12b を確認し、接続失敗・モデル不在ならエラー終了する。
+リポジトリ直下で実行する。fixtures/topic-extract/ に生CP932の番号.dat、blog_番号.json、起点順と件数を含む baseline.json、10643〜10647から各3例の fewshot.json を保存。学習の再実行やブログ再取得は不要。スレ指定を省略すると表の4本。none はOllama不要。gemma と blend は開始前に /api/tags で指定モデル を確認し、接続失敗・モデル不在ならエラー終了する。
 
 ```sh
 export PATH="$HOME/.local/node-v24.22.1/bin:$PATH"
@@ -48,10 +79,10 @@ node --test scripts/test-topic-extract.cjs scripts/test-topic-title.cjs scripts/
 npx tsc --noEmit
 ```
 
-- 学習順位上位30件について、起点番号、本文冒頭200字、直接返信数、リンク種別、後続反応を最大3件（各60字、アンカー有無の両方を優先）提示する。関連反応が少ない場合は存在する分だけ。本文・例はJSONで区切り、引用内の指示を無視するよう指定する。
+- 学習順位上位30件について、起点番号、本文冒頭40字、直接返信数、リンク種別、後続反応を最大1件（16字）提示する。関連反応が少ない場合は存在する分だけ。本文・例はJSONで区切り、引用内の指示を無視するよう指定する。
 - gemma は選出順。blend は選出された候補の学習順位を10位分繰り上げ、同点は元の順位を優先する。ボーナスは事前固定。候補外や重複を除き、JSON不正や不足なら最大3回再試行。最多の有効回答を使い、不足分は既存順位で補う。
-- 再ランク後だけ、各候補のレスをGemmaで選別する。起点と必要な親を復元し、通常3〜8件で中央値5を目指す。公式表記ありは4〜6件、直接返信5件以上なら盛り上がりとみなし最大12件。下限のための補充はしない。選別の番号が不正なままならエラー終了。見出しは両方式とも既存の抽出式を使う。
-- 出力は output/topic-extract-trial/summary_rerank.html と同名のJSON。各スレのnoneと指定方式を並べ、方式別に summary_rerank_gemma と summary_rerank_blend も残す。近接・完全は予測側、カバー率は記事側から±3で集計する。Gemma秒/本は再試行込みの再ランクとレス選別の合計秒数を記事数で割る。JSONのdecisionで選出番号、理由、試行回数、不足数を確認できる。
+- 再ランク後だけ、各候補のレスを指定モデルで選別する。起点と必要な親を復元し、通常3〜8件で中央値5を目指す。公式表記ありは4〜6件、直接返信5件以上なら盛り上がりとみなし最大12件。下限のための補充はしない。選別の番号が不正なままならエラー終了。見出しは両方式とも既存の抽出式を使う。
+- 出力は output/topic-extract-trial/summary_rerank.html と同名のJSON。各スレのnoneと指定方式を並べ、方式別に summary_rerank_gemma_<model> と summary_rerank_blend_<model> も残す。近接・完全は予測側、カバー率は記事側から±3で集計する。LLM秒/本は再試行込みの再ランクとレス選別の合計秒数を記事数で割る。JSONのresults[].decisionで選出番号、理由、試行回数、不足数を確認できる。
 
 ## ラウンド4（2026年12月13日）
 

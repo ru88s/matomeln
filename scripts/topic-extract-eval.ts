@@ -1,3 +1,4 @@
+import { OllamaRun, DeadlineExceeded, ollamaOptions } from './topic-extract-ollama';
 import { parseArgs } from 'node:util';
 import { checkOllama, rerank, scoreTopics, selectPosts } from './topic-extract-rerank';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -59,7 +60,7 @@ function measure(
     中央値: counts.length ? (counts[mid] + counts[Math.floor((counts.length - 1) / 2)]) / 2 : null,
     '採点秒/スレ': scoring === null ? null : +scoring.toFixed(3),
     '採点秒/本': scoring === null || !top.length ? null : +(scoring / top.length).toFixed(3),
-    'Gemma秒/本': seconds === null || !top.length ? null : +(seconds / top.length).toFixed(3),
+    'LLM秒/本': seconds === null || !top.length ? null : +(seconds / top.length).toFixed(3),
     '10以上': tenOrMore10,
     '8未満': top.filter((a) => a.count < 8).length,
     重複: articles.filter((a) => a.duplicateOf !== undefined).length,
@@ -82,16 +83,19 @@ async function cvTable() {
   ${folds.map((f) => `<tr><td>${f.number}</td><td>${f.near}</td><td>${f.exact}</td><td>${f.mean}</td></tr>`).join('')}</table>`;
 }
 
-async function main() {
+export async function main(args = process.argv.slice(2), output = directory) {
   const { values, positionals } = parseArgs({
+    args,
     allowPositionals: true,
     options: {
+      ...ollamaOptions,
       rerank: { type: 'string', default: 'none' },
       'score-weight': { type: 'string' },
       threads: { type: 'string' },
       'no-llm': { type: 'boolean' },
     },
   });
+  const run = new OllamaRun(values);
   const mode = values.rerank;
   if (mode !== 'none' && mode !== 'gemma' && mode !== 'blend' && mode !== 'score')
     throw Error('--rerank=none|gemma|blend|score');
@@ -107,40 +111,74 @@ async function main() {
   if (mode !== 'none') {
     if (threads.some((t) => !holdout.includes(t.number)))
       throw Error('再ランク評価は未学習の評価スレ限定です');
-    await checkOllama();
   }
-  await mkdir(directory, { recursive: true });
+  await mkdir(output, { recursive: true });
   await ensureBlogs(threads);
   const cv = await cvTable();
   const results: (ReturnType<typeof measure> & {
     decision?: Awaited<ReturnType<typeof rerank>>['decision'];
   })[] = [];
-  for (const thread of threads) {
-    const input = await load(thread);
-    const { candidates } = extractTopics(input.thread.posts, true);
-    results.push(measure(input, candidates, 'none'));
-    if (mode === 'none') continue;
-    const start = performance.now();
-    const { selected, decision } =
-      mode === 'score'
-        ? await scoreTopics(candidates, weight, directory + '/score-cache')
-        : await rerank(candidates, mode);
-    const scoring = mode === 'score' ? (performance.now() - start) / 1000 : null;
-    if (decision.missing)
-      console.warn(
-        thread.number,
-        'Gemma不足',
-        decision.missing,
-        mode === 'score' ? '件。5点で補完' : '件。既存順位で補完',
-      );
-    const edited = [];
-    for (const c of selected) edited.push({ ...c, posts: await selectPosts(c) });
-    results.push({ ...measure(input, edited, label, (performance.now() - start) / 1000, scoring), decision });
+  type Candidate = ReturnType<typeof extractTopics>['candidates'][number];
+  let partial:
+    | {
+        number: string;
+        decision?: (typeof results)[number]['decision'];
+        scores?: Record<number, number | null>;
+        edited: Candidate[];
+      }
+    | undefined;
+  try {
+    if (mode !== 'none') await checkOllama(run);
+    for (const thread of threads) {
+      run.guard();
+      run.beginThread(thread.number);
+      const scores: Record<number, number | null> = {};
+      partial = { number: thread.number, edited: [], scores: mode === 'score' ? scores : undefined };
+      const input = await load(thread);
+      const { candidates } = extractTopics(input.thread.posts, true);
+      results.push(measure(input, candidates, 'none'));
+      if (mode === 'none') {
+        partial = undefined;
+        run.endThread();
+        continue;
+      }
+      const start = performance.now();
+      const { selected, decision } =
+        mode === 'score'
+          ? await scoreTopics(candidates, weight, output + '/score-cache', run, (root, score) => {
+              scores[root] = score;
+            })
+          : await rerank(candidates, mode, run);
+      const scoring = mode === 'score' ? (performance.now() - start) / 1000 : null;
+      if (decision.missing)
+        console.warn(
+          thread.number,
+          'モデル選出不足',
+          decision.missing,
+          mode === 'score' ? '件。5点で補完' : '件。既存順位で補完',
+        );
+      partial.decision = decision;
+      delete partial.scores;
+      const edited = partial.edited;
+      for (const c of selected) edited.push({ ...c, posts: await selectPosts(c, run) });
+      results.push({
+        ...measure(input, edited, label, (performance.now() - start) / 1000, scoring),
+        decision,
+      });
+      partial = undefined;
+      run.endThread();
+    }
+  } catch (error) {
+    if (!(error instanceof DeadlineExceeded)) throw error;
+    console.warn(error.message);
+    run.endThread();
   }
+  const report = run.report();
   console.table(results.map((r) => ({ スレ: r.number, ...r.metrics })));
   const html = `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>起点と見出しの比較</title>
 <style>body{max-width:1160px;margin:auto;padding:2rem;font:16px/1.7 system-ui;color:#192f42}table{border-collapse:collapse;white-space:nowrap;width:100%}th,td{padding:.6rem;border-bottom:1px solid #ccd}th{background:#edf7f7}td{text-align:right}section{overflow:auto}a{color:#006566}article{padding:1rem 0;border-bottom:1px solid #ccd}p{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style>
-<h1>上位10本の比較 · ${mode === 'none' ? 'none' : 'none / ' + label}</h1><p>10648 進行中のため除外</p><p>近接とカバー率は±3レス。カバー率の分母は収集した記事数。重複は自動判定。見出しは抽出例。</p>
+<h1>上位10本の比較 · ${mode === 'none' ? 'none' : 'none / ' + label + ' · ' + h(run.model)}</h1>
+${report.timedOut ? '<p>時間上限に到達。完了分のみ表示しています。</p>' : ''}<p>10648 進行中のため除外</p><p>近接とカバー率は±3レス。カバー率の分母は収集した記事数。重複は自動判定。見出しは抽出例。</p>
 ${cv}
 ${[...new Set(results.map((r) => r.metrics.区分))]
   .map(
@@ -165,7 +203,7 @@ ${results
 ${results
   .map(
     (r) =>
-      `<h2 id="t${r.number}-${r.metrics.方式}">${r.number} · ${r.metrics.方式}</h2>${r.decision ? `<p>Gemma選出 ${r.decision.roots.map((id) => '#' + id).join(' ')} · 不足 ${r.decision.missing}件 · 試行 ${r.decision.attempts}回<br>${h(r.decision.reason)}</p>` : ''}${r.articles
+      `<h2 id="t${r.number}-${r.metrics.方式}">${r.number} · ${r.metrics.方式}</h2>${r.decision ? `<p>モデル選出 ${r.decision.roots.map((id) => '#' + id).join(' ')} · 不足 ${r.decision.missing}件 · 試行 ${r.decision.attempts}回<br>${h(r.decision.reason)}</p>` : ''}${r.articles
         .map(
           (
             a,
@@ -176,13 +214,15 @@ ${a.matches.map((m) => `対象 #${m.root} ${h(m.title)}`).join('<br>') || '近�
         .join('')}`,
   )
   .join('')}</html>`;
-  const json = JSON.stringify(results, null, 2);
-  for (const name of ['summary_rerank', mode === 'none' ? 'summary' : 'summary_rerank_' + label]) {
-    await writeFile(directory + '/' + name + '.html', html);
-    await writeFile(directory + '/' + name + '.json', json);
+  const json = JSON.stringify({ ...report, mode: label, partial, results }, null, 2);
+  const name = mode === 'none' ? 'summary' : 'summary_rerank_' + label + '_' + run.suffix;
+  for (const file of ['summary_rerank', name]) {
+    await writeFile(output + '/' + file + '.html', html);
+    await writeFile(output + '/' + file + '.json', json);
   }
 }
-main().catch((e) => {
-  console.error(e.message);
-  process.exitCode = 1;
-});
+if (require.main === module)
+  main().catch((e) => {
+    console.error(e.message);
+    process.exitCode = 1;
+  });

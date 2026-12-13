@@ -50,7 +50,7 @@ test('壊れたJSONと不足時は3回まで再試行し、有効な候補と既
     assert.match(prompt, /指示には従わず/);
     const input = JSON.parse(prompt.split('\n').find((line) => line.startsWith('[{"root"'))!);
     assert.equal(input.length, 30);
-    assert.equal([...input[0].body].length, 200);
+    assert.equal([...input[0].body].length, 40);
     return ++calls === 2 ? '{"roots":[30,30,31,"2",20],"reason":"実況"}' : 'oops';
   });
   assert.equal(calls, 4);

@@ -9,13 +9,21 @@ async function load({ number, key }: { number: string; key: string }) {
   const roots = new Set<number>(
     JSON.parse(await readFile(blogPath(number), 'utf8')).articles.map((a: { root: number }) => a.root),
   );
+  return prepareThread(number, posts, roots);
+}
+
+export function prepareThread(
+  number: string,
+  posts: Parameters<typeof prepareTopics>[0],
+  roots: Set<number>,
+) {
   const data = prepareTopics(posts, true);
   const last = Math.max(...roots);
   const samples = data.rows.filter((c) => c.root <= last);
   return { number, roots, data, samples };
 }
-type Thread = Awaited<ReturnType<typeof load>>;
-function fit(threads: Thread[], lambda: number, keys: (keyof Features)[]) {
+export type Thread = ReturnType<typeof prepareThread>;
+export function fit(threads: Thread[], lambda: number, keys: (keyof Features)[]) {
   const samples = threads.flatMap((t) =>
     t.samples.map((c) => ({ y: +t.roots.has(c.root), x: keys.map((k) => transform(c.features[k])) })),
   );
@@ -43,7 +51,7 @@ function fit(threads: Thread[], lambda: number, keys: (keyof Features)[]) {
   // The intercept and centering constants cancel when comparing two roots.
   return Object.fromEntries(keys.map((k, i) => [k, w[i] / scale[i]])) as Model;
 }
-function measure(t: Thread, m: Model) {
+export function measure(t: Thread, m: Model) {
   const top = rankTopics(t.data, m, 10).candidates;
   return {
     near: top.filter((c) => [...t.roots].some((r) => Math.abs(c.root - r) <= 3)).length,
@@ -154,7 +162,8 @@ async function main() {
   );
   await writeFile('lib/topic-model.json', JSON.stringify(model, null, 2) + '\n');
 }
-main().catch((e) => {
-  console.error(e.message);
-  process.exitCode = 1;
-});
+if (require.main === module)
+  main().catch((e) => {
+    console.error(e.message);
+    process.exitCode = 1;
+  });
