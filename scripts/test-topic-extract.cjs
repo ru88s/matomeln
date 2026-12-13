@@ -5,7 +5,7 @@ const ts = require('typescript');
 require.extensions['.ts'] = (module, filename) =>
   module._compile(
     ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+      compilerOptions: { esModuleInterop: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText,
     filename,
   );
@@ -152,7 +152,7 @@ test('Ollamaモックでfew-shot、選別、見出しの検証と生活系を確
   assert.equal(result.title, title);
   assert.deepEqual(
     result.posts.map((p) => p.id),
-    [10, 11, 12, 13],
+    [10, 11, 12],
   );
   assert.ok((prompt.match(/【/g) || []).length >= 3);
   for (title of ['ニュース', '【にじさんじ】ダンスに反応が集まる', '【にじさんじ】' + '草'.repeat(41)]) {
@@ -203,7 +203,7 @@ test('同一人物の別URLと共通の数値表現をまとめ、別件は残�
   assert.ok(candidates[0].posts.some((p) => p.id === 40));
 });
 
-test('Gemmaが2件だけ選んでも有効な8件まで補完し、親を残す', async (t) => {
+test('Gemmaが2件だけ選んでも有効な10件まで補完し、親を残す', async (t) => {
   const { edit } = require('./topic-extract-trial.ts');
   const posts = [
     post(20, '歌枠'),
@@ -212,7 +212,7 @@ test('Gemmaが2件だけ選んでも有効な8件まで補完し、親を残す'
     post(30, '>>29 草'),
   ];
   t.mock.method(global, 'fetch', async (_, options) => {
-    assert.match(JSON.parse(options.body).prompt, /最低8レス/);
+    assert.match(JSON.parse(options.body).prompt, /約10レス/);
     return Response.json({
       response: JSON.stringify({ title: '【雑談】歌枠やん', summary: '歌', ids: [20, 30, 999] }),
     });
@@ -220,6 +220,29 @@ test('Gemmaが2件だけ選んでも有効な8件まで補完し、親を残す'
   const result = await edit('スレ', posts);
   assert.deepEqual(
     result.posts.map((p) => p.id),
-    [20, 21, 22, 23, 24, 25, 29, 30],
+    [20, 21, 22, 23, 24, 25, 26, 27, 29, 30],
+  );
+});
+
+test('返信なしの引用もVTuber用ランキングで保持し、負の旧スコアでも有限値を返す', () => {
+  const { predict } = require('../lib/topic-extract.ts');
+  const posts = [post(20, '一言\n投稿者 @author (2026/12/01) https://x.com/author/status/2')];
+  assert.equal(extractTopics(posts).candidates.length, 0);
+  const [candidate] = extractTopics(posts, true).candidates;
+  assert.equal(candidate.root, 20);
+  assert.ok(Number.isFinite(candidate.score));
+  assert.equal(predict({ score: -1.5 }, { score: 1 }), 0);
+});
+test('公式告知は別件への返信を避け、アンカーなしの共通語反応6件を補う', () => {
+  const posts = [
+    post(20, '公式 星屑演奏会 https://x.com/a/status/1'),
+    post(21, '別件'),
+    post(22, '>>21 星屑演奏会'),
+    ...Array.from({ length: 6 }, (_, i) => post(55 + i, '星屑演奏会楽しみ')),
+  ];
+  const a = extractTopics(posts, true).candidates.find((c) => c.root === 20);
+  assert.deepEqual(
+    a.posts.map((p) => p.id),
+    [20, 55, 56, 57, 58, 59, 60],
   );
 });

@@ -10,7 +10,7 @@ type Target = { root: number; title: string; url: string };
 async function measure({ number, key }: { number: string; key: string }) {
   const thread = await fetchJpnkn('vyoutuber2', key);
   if (!thread.title.normalize('NFKC').endsWith(number)) throw Error('スレ名不一致 ' + thread.title);
-  const top = extractTopics(thread.posts)
+  const top = extractTopics(thread.posts, true)
     .candidates.slice(0, 10)
     .map(({ root, posts }) => ({
       root,
@@ -32,7 +32,11 @@ async function measure({ number, key }: { number: string; key: string }) {
       .sort((x, y) => Math.abs(x.root - a.root) - Math.abs(y.root - a.root)),
   }));
   const metrics = {
-    区分: number === '10644' ? '調整' : number === '10645' ? '参考' : '未調整',
+    区分: ['10644', '10645', '10646'].includes(number)
+      ? 'train'
+      : ['10647', '10643'].includes(number)
+        ? 'holdout'
+        : '参考',
     DAT: thread.posts.length,
     近接: top10.precision3,
     完全: top10.precision,
@@ -48,14 +52,18 @@ async function measure({ number, key }: { number: string; key: string }) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const threads = await resolveThreads(args.length ? args : ['10644', '10645', '10646', '10647', '10648']);
+  const threads = (
+    await resolveThreads(args.length ? args : ['10644', '10645', '10646', '10647', '10643'])
+  ).filter((t) => t.number !== '10648');
+  console.log('10648 進行中のため除外');
+  if (!threads.length) return;
   await ensureBlogs(threads);
   const results = [];
   for (const thread of threads) results.push(await measure(thread));
   console.table(Object.fromEntries(results.map((r) => [r.number, r.metrics])));
   const html = `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>起点と見出しの比較</title>
 <style>body{max-width:1160px;margin:auto;padding:2rem;font:16px/1.7 system-ui;color:#192f42}table{border-collapse:collapse;white-space:nowrap;width:100%}th,td{padding:.6rem;border-bottom:1px solid #ccd}th{background:#edf7f7}td{text-align:right}section{overflow:auto}a{color:#006566}article{padding:1rem 0;border-bottom:1px solid #ccd}p{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}</style>
-<h1>上位10本の比較 · LLMなし</h1><p>近接とカバー率は±3レス。カバー率の分母は収集した記事数。重複は自動判定。見出しは抽出例。</p>
+<h1>上位10本の比較 · LLMなし</h1><p>10648 進行中のため除外</p><p>近接とカバー率は±3レス。カバー率の分母は収集した記事数。重複は自動判定。見出しは抽出例。</p>
 <section><table><tr><th>スレ</th>${Object.keys(results[0].metrics)
     .map((k) => '<th>' + k + '</th>')
     .join('')}</tr>

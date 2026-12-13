@@ -141,6 +141,54 @@ export function topicNames(body: string) {
   return people(body).map((rule) => rule.canonical);
 }
 
+/** Restore referenced parents, then conservatively fill an LLM selection. */
+export function completeTopicSelection(
+  posts: Post[],
+  ids: number[],
+  getAnchors: (body: string, max: number) => number[],
+  fill: boolean,
+) {
+  if (!posts.length) return [];
+  const available = new Map(posts.map((post) => [post.id, post]));
+  const keep = new Set([posts[0].id, ...ids.filter((id) => available.has(id))]);
+  const restore = () => {
+    const queue = [...keep];
+    for (let i = 0; i < queue.length; i++) {
+      const post = available.get(queue[i]);
+      if (!post) continue;
+      for (const parent of getAnchors(post.body, post.id - 1)) {
+        if (available.has(parent) && !keep.has(parent)) {
+          keep.add(parent);
+          queue.push(parent);
+        }
+      }
+    }
+  };
+  restore();
+  if (fill && keep.size < 10) {
+    const generic = /^(?:配信|実況|公式|動画|ゲーム|かわいい|可愛い|面白い|ありがとう|おめでとう|すごい|これ|それ|みんな)$/;
+    const features = (body: string) => {
+      const clean = body.normalize('NFKC').replace(/https?:\/\/\S+|>>\s*\d+(?:\s*[-–〜~]\s*\d+)?/gi, '');
+      const words = clean.match(/[ァ-ヶー]{3,}|[一-龯々]{2,}|[A-Za-z0-9]{4,}/g) ?? [];
+      return new Set([...topicNames(clean), ...words.filter((word) => !generic.test(word))]);
+    };
+    // Only compare against the original model selection, so additions cannot
+    // gradually drift into a neighbouring conversation.
+    const reference = posts.filter((post) => keep.has(post.id));
+    const referenceFeatures = new Set(reference.flatMap((post) => [...features(post.body)]));
+    for (const post of posts) {
+      if (keep.size >= 10) break;
+      if (keep.has(post.id)) continue;
+      const parents = getAnchors(post.body, post.id - 1);
+      if (!parents.some((id) => keep.has(id))) continue;
+      if (![...features(post.body)].some((word) => referenceFeatures.has(word))) continue;
+      keep.add(post.id);
+      restore();
+    }
+  }
+  return posts.filter((post) => keep.has(post.id));
+}
+
 function affiliation(body: string) {
   const hit = Object.entries(groups)
     .map(([label, re]) => ({ label, index: body.search(re) }))

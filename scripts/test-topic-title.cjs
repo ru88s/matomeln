@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { chooseTitle, fallbackTitle, group, titlePrompt } = require('../lib/topic-title.ts');
+const { chooseTitle, fallbackTitle, group, titlePrompt, completeTopicSelection } = require('../lib/topic-title.ts');
+const anchors = (body, max) => [...body.matchAll(/>>(\d+)/g)].map((m) => Number(m[1])).filter((id) => id <= max);
 const posts = (...lines) => lines.map((body, i) => ({ id: 10 + i, body }));
 
 test('起点の人物を優先して所属を復元し、直接返信の別名も参照する', () => {
@@ -50,4 +51,27 @@ test('汎用ラベル、重複語尾を補正し、プロンプトにも悪い�
   assert.equal(chooseTitle('【にじさんじ】似合うやんやん！', source, 'vtuber'), '【にじさんじ】似合うやん！');
   assert.match(chooseTitle('【Vtuber】猫が寝た', posts('猫が寝た'), 'vtuber'), /^【雑談】/);
   assert.match(titlePrompt(source, 'vtuber'), /悪い例/);
+});
+
+test('LLM後補完は同じ話題の返信を10件まで追加し、別話題や単なる近接を除く', () => {
+  const source = posts(
+    'アンジュの新衣装',
+    '>>10 アンジュかわいい',
+    ...Array.from({ length: 10 }, () => '>>10 アンジュの衣装いいね'),
+    '>>10 野球の話',
+    'アンジュについてアンカーなしの別の話',
+  );
+  const result = completeTopicSelection(source, [11, 999], anchors, true);
+  assert.equal(result.length, 10);
+  assert.deepEqual(result.map((post) => post.id), [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  const sparse = posts('アンジュの新衣装', '>>10 かわいい', '>>10 野球の話', '別の雑談');
+  assert.deepEqual(completeTopicSelection(sparse, [11], anchors, true).map((p) => p.id), [10, 11]);
+});
+
+test('選択済みレスの親を復元し、無関係なアンカーや生活系の自動補完をしない', () => {
+  const source = posts('アンジュの衣装', '>>10 アンジュ素敵', '>>11 これは好き', '>>12 アンジュ最高');
+  assert.deepEqual(completeTopicSelection(source, [12], anchors, false).map((p) => p.id), [10, 11, 12]);
+  assert.deepEqual(completeTopicSelection(source, [12], anchors, true).map((p) => p.id), [10, 11, 12, 13]);
+  const unrelated = posts('アンジュの衣装', '別の話', '>>11 アンジュの話');
+  assert.deepEqual(completeTopicSelection(unrelated, [], anchors, true).map((p) => p.id), [10]);
 });
