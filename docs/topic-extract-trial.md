@@ -2,27 +2,33 @@
 
 CLI専用。起点を先頭に置き、引用と照合できるよう表示番号と本文のアンカーは元の番号を保持する。ブログへの投稿処理はない。
 
-## 実行
+## 再生成
 
-Node.js 24で検証。リポジトリ直下で依存をインストールしてから実行する。
+Node.js 24を使用。出力先はGit管理外の `output/topic-extract-trial/`。比較用の blog.json と blog2.json があれば、スレキーに合う集計をCLIとJSONに出す。比較先がなくても抽出できる。
 
 ```sh
+export PATH="$HOME/.local/node-v24.22.1/bin:$PATH"
 npx tsx scripts/topic-extract-trial.ts vyoutuber2 1796725922 --no-llm --limit 10
-npx tsx scripts/topic-extract-blog.ts
 npx tsx scripts/topic-extract-compare.ts
-npx tsx scripts/topic-extract-trial.ts https://kizuna.5ch.io/test/read.cgi/ms/1793306732/ --no-llm
-node --test scripts/test-topic-extract.cjs
+npx tsx scripts/topic-extract-life.ts --style life --no-llm --limit 1
+npx tsx scripts/topic-extract-trial.ts vyoutuber2 1796816976 --no-llm --limit 10
+node --test scripts/test-topic-extract.cjs scripts/test-jpnkn-emoji.cjs
 npx tsc --noEmit
 ```
 
-Mac miniでOllamaに gemma4:12b を用意し、次を実行する。OLLAMA_URL の既定値は http://localhost:11434 。
+10644はtrial、10645はholdout、5chはlifeの各JSONとHTMLを出力。compare.htmlは10644の比較。任意の5chスレはtrialスクリプトにURLを渡す。生活系専用CLIは「40代の奥様 58人目」を既定で1本抽出する。
+
+### Mac miniでGemmaを使う
 
 ```sh
-OLLAMA_URL=http://localhost:11434 npx tsx scripts/topic-extract-trial.ts https://bbs.jpnkn.com/test/read.cgi/vyoutuber2/1796725922/ --limit 10
+export PATH="$HOME/.local/node-v24.22.1/bin:$PATH"
+export OLLAMA_URL=http://localhost:11434
+npx tsx scripts/topic-extract-trial.ts vyoutuber2 1796725922 --llm --limit 10
 npx tsx scripts/topic-extract-compare.ts
+npx tsx scripts/topic-extract-life.ts --llm --style life --limit 1
 ```
 
-出力先はGit管理外の `output/topic-extract-trial/`。試作は trial.json と trial.html、既女は life.json と life.html を上書きする。Gemmaでタイトル、短い要約、採用番号を生成し、起点と必要な中間返信を復元する。記事ごとの seconds は生成秒数。未生成・失敗時は null で、起点抜粋と選別前のレスを表示する。今回の環境ではOllamaに接続できず、模擬応答で選別とHTMLを確認した。実モデルの品質と速度は未測定。
+gemma4:12b に見出し、要約、採用番号を依頼し、起点と中間返信を復元する。接続失敗時は抽出結果と起点抜粋を使う。生成に成功した記事の seconds と合計 gemmaSeconds、平均秒数×34 の estimatedSeconds34 を記録する。未測定は null。生成後の類似タイトルは下位を飛ばす。速度の推計には取得・再試行や編集時間を含めない。
 
 比較先を再取得する場合はブログ一覧の開始ページを引数に指定できる。例として `npx tsx scripts/topic-extract-blog.ts 10` は10〜29ページを調べる。一覧は移動するので掲載日に合わせて調整する。10644のURLを含む記事からタイトル・URL・先頭レスの短い抜粋・レス番号列・件数・文字数を blog.json に保存する。比較だけなら既存の blog.json があればよい。compare.html は試作と対象記事の起点、各レスの平均文字数、本文総文字数、件数を並べる。
 
@@ -31,19 +37,27 @@ npx tsx scripts/topic-extract-compare.ts
 - [vyoutuber2 の一覧](https://bbs.jpnkn.com/vyoutuber2/subject.txt) は `/<板>/subject.txt`、[DAT](https://bbs.jpnkn.com/vyoutuber2/dat/1796725922.dat) は `/<板>/dat/<キー>.dat`。ともにcurlで取得し、Shift_JIS（CP932）として日本語を確認。TextDecoderで復号する。
 - スレURLは `/test/read.cgi/<板>/<キー>/`。一覧外でも次スレの1番の前スレリンクからキーをたどれる。10583から見つけた[10582の通常DAT](https://bbs.jpnkn.com/vyoutuber2/dat/1791598824.dat) は一覧外でHTTP 200、1,001レス。/vyoutuber2/kako/ は404。通常DAT自体が削除された場合の復元は未対応。
 
-## 2026年12月13日の結果
+10645は `npx tsx scripts/topic-extract-blog.ts 1 1796816976 blog2.json` で取得。12月13日に一覧1〜20ページの200記事から51件を抽出。10644は前回保存した46件。両方の起点冒頭をDATと照合した。掲載時期により件数は変わる。
 
-[なんJVYoutuber部10644](https://bbs.jpnkn.com/test/read.cgi/vyoutuber2/1796725922/)（1796725922、12月8日夜〜9日夜）の1,001レスを対象にした。半角・全角と範囲アンカーを展開し、同一レスからの参照は1票。直接返信1件3点、URLあり2点、画像・ニュース・YouTube・X等は追加2点。テンプレ、次スレ、反復投稿、AAなどを簡易除外した。深さ3までの返信をたどり、同じチェーンは祖先を優先する。起点後15レス以内で語が一致するアンカーなしのレスを最大4件補い、全体で最大40件。
+## 抽出と見出し
 
-| スレ | レス数 | 6点以上 | 重複除外後 | 10レス以上 |
-|---|---:|---:|---:|---:|
-| 10644 | 1,001 | 78 | 73 | 1 |
-| [40代の奥様 58人目](https://kizuna.5ch.io/test/read.cgi/ms/1793306732/) | 907 | 43 | 32 | 2 |
+- 10644の46本中、起点にURLあり38本、直接返信2件以上12本、直接返信ゼロ16本。10レス以上は14本で、別スレの追記も含む。
+- lib/topic-extract.ts の weights で調整。同一レスの複数参照は1票。直接返信4点、URLとメディア各2点、人物・所属等が分かるリンクに1.5点、起点自体が返信なら1.5点減点。3段までの間接返信1件0.4点、2段目以降1段0.6点。30レス以内の関連反応ごとに、番号差の平方根と（1＋前の関連反応からの秒数÷120）で1を割り、総和に0.65を掛ける。日時不明時は番号差のみ。笑い系の割合も加える。6点以上かつ2レス以上が候補。
+- 起点と明示返信の人物名・別名、2〜4文字の部分一致、直近の相づちや実況から、+25以内のアンカーなしを最大10件補う。次の独立した有力起点（直接返信とリンクで6点以上）で補完を止める。明示返信を優先し合計40件まで。相づちには別話題が混じり得る。
+- 正規化URL、人物2名以上の一致、見出し候補の類似（Dice係数0.7以上）、共通レスが少ない方の30%以上のいずれかで下位を除く。
+- 46本すべてが【】型。にじさんじ31本、ぶいすぽ・ななし・あおぎり高校・にじクアドラ各2本、ほか7種。13〜71文字、平均34.5、中央値30、草で終わるもの6本。実例をプロンプトに入れ、辞書判定できないときはモデルに所属を選ばせる。40文字超・ニュース調・形式違反は起点抜粋に戻し、URLだけなら返信を使う。lifeは所属を付けない。
+- #568の生DATは数字7の後が `FC FC`、続いて `&#8419;`。後者は正常なキーキャップ結合文字。前者がCP932でU+FFFDに置換される。参照の復号後、キーキャップと絵文字の文脈で異体字セレクタU+FE0Fを補う。失われた文字を一般に特定できるわけではない。
 
-既女は lib/5ch-api.ts の fetch5chThread でDenoへの接続に失敗。Nodeでは相対URLの代替経路も使えず、5ch.ioのDATを直接取得して同ライブラリの parseDatFile に渡し、10本を出力した。
+## 2026年12月13日、LLMなしの検証
 
-[まとめるよん](https://vtuber-matomeruyon.blog.jp/) の一覧1〜20ページ（12月8日16:30〜13日16:30）の200記事中、対象スレへのリンクがある46記事を確認。先頭レスの冒頭をDATと照合した。レス数と文字数は別スレからの追記を含む記事全体で、見出し・要約を除く。後日掲載分は調査範囲外。
+精度は上位10本の各起点に対応先がある割合。カバー率はブログ記事の各起点に試作がある割合。表は完全一致／±3込み。近接は同一話題を保証せず、1本が複数記事に対応し得る。生成前の順位を使う。旧版はda740afを同じDATで再実行し、上位10件を保存済みtrial.jsonと照合。上位25件の番号と件数を評価専用に保存した。
 
-- 上位10本は3〜10レス、平均5.5レス。起点一致は8/46（17.4%）。±3以内を含めると13/46（28.3%）。近接は同一話題を保証せず、同じ試作に複数記事が対応し得る。
-- 上位34候補の一致は17/46、全73候補では26/46。候補数だけなら34本分あるが、10レス以上は1件で、日産34本の見込みは立たない。
-- 例として[にじなな #568](https://vtuber-matomeruyon.blog.jp/archives/31989892.html) は比較先45レス、試作10レス。実況のアンカーなしの反応や別スレへの続きを取り逃す。次の検証では固有名詞の別表記、配信URLの一致、投稿時刻を使った関連判定と、誤って別話題を混ぜる割合を調べたい。
+| スレ | 閾値以上→除去後 | 精度 | カバー率10本 | カバー率25本 | 上位10平均 | 上位10の10レス以上 |
+|---|---:|---:|---:|---:|---:|---:|
+| 10644 旧 | 78→73 | 80%／90% | 8／13件（17.4%／28.3%） | 13／20件（28.3%／43.5%） | 5.5 | 1 |
+| 10644 新 | 95→80 | 70%／80% | 7／10件（15.2%／21.7%） | 15／26件（32.6%／56.5%） | 6.6 | 3 |
+| 10645 新 | 98→79 | 50%／60% | 5／6件（9.8%／11.8%） | 13／19件（25.5%／37.3%） | 6.1 | 0 |
+
+10644では10本の精度とカバー率が低下し、25本のカバー率と平均レス数が上がった。10645は別スレでの参考検証。初回採点の結果も開発中に確認したため、完全に未見の最終テストではない。両スレとも1,001レス。候補総数は34本の約2.35倍、2.32倍だが、10レス以上は全候補で3本、0本。日産34本の品質・速度は未確認。実Gemmaは未実行で、Ollamaはモックで検証した。
+
+既女は実行時に909レス（前回907）。5ch.ioのDATを既存のparseDatFileで解析し、57候補から43本、10レス以上3本。life.htmlには上位1本（#735、21レス）を出力した。

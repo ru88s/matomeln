@@ -46,7 +46,7 @@ test('3段まで、近い話題語のみ追加、子候補統合、元番号順'
     '>>16',
     '>>18',
   ].map((s, i) => post(i + 10, s));
-  const result = extractTopics([...posts.reverse(), post(30, 'ライブ')]);
+  const result = extractTopics([...posts.reverse(), post(36, 'ライブ')]);
   assert.equal(result.aboveThreshold, 2);
   assert.equal(result.candidates.length, 1);
   assert.deepEqual(
@@ -69,4 +69,125 @@ test('一覧・DATの改行、実体参照、欠番を保持', () => {
   assert.deepEqual(parseSubject('123.dat<>話題 (2)\r\n'), [{ key: '123', title: '話題', count: 2 }]);
   const result = parseDat('名<><>日<>起点<>話題\n\n名<><>日<>&gt;&gt;1<br />&#x1f600;<>');
   assert.deepEqual(result.posts, [post(1, '起点'), post(3, '>>1\n😀')]);
+});
+
+test('近接反応は10件まで。別の起点を越える明示返信は維持', () => {
+  const posts = [
+    post(10, '雪山登山'),
+    post(11, '草'),
+    post(12, '雪山すごい'),
+    post(13, '別の話'),
+    post(14, '>>13'),
+    post(15, '>>13'),
+    post(16, '雪山の話'),
+    post(17, '>>10'),
+    post(18, '>>10'),
+  ];
+  const root = extractTopics(posts).candidates.find((c) => c.root === 10);
+  assert.deepEqual(
+    root.posts.map((p) => p.id),
+    [10, 11, 12, 17, 18],
+  );
+  const many = extractTopics([
+    post(10, '猫'),
+    ...Array.from({ length: 15 }, (_, i) => post(i + 11, '草')),
+    post(30, '>>10'),
+    post(31, '>>10'),
+  ]);
+  assert.equal(many.candidates.find((c) => c.root === 10).nearby, 10);
+});
+test('投稿間隔、笑い、深さが加点される', () => {
+  const score = (gap, body) =>
+    extractTopics(
+      ['起点', '>>10 ' + body, '>>10', '>>11'].map((s, i) => ({ ...post(10 + i, s), time: i * gap })),
+    ).candidates[0];
+  assert.ok(score(1000, '草').score > score(100000, '草').score);
+  assert.ok(score(1000, '草').score > score(1000, '通常').score);
+  assert.equal(score(1000, '草').depth, 2);
+});
+test('同じ動画のURL違いでも高得点側を残す', () => {
+  const result = extractTopics([
+    post(10, 'https://youtu.be/abc?si=test'),
+    post(11, '>>10'),
+    post(50, 'https://www.youtube.com/watch?v=abc'),
+    post(51, '>>50'),
+    post(52, '>>50'),
+  ]);
+  assert.deepEqual(
+    result.candidates.map((c) => c.root),
+    [50],
+  );
+});
+test('精度の分母は試作、カバー率の分母はブログ', () => {
+  const { evaluate } = require('./topic-extract-metrics.ts');
+  const { top10 } = evaluate(
+    [
+      { root: 10, count: 2 },
+      { root: 50, count: 1 },
+    ],
+    [10, 11, 12],
+  );
+  assert.equal(top10.precision3, '1/2 (50.0%)');
+  assert.equal(top10.coverage3, '3/3 (100.0%)');
+});
+test('Ollamaモックでfew-shot、選別、見出しの検証と生活系を確認', async (t) => {
+  const { edit } = require('./topic-extract-trial.ts');
+  const { fallbackTitle } = require('../lib/topic-title.ts');
+  const posts = [
+    post(10, 'にじさんじのダンス'),
+    post(11, '>>10 いいね'),
+    post(12, '>>11 草'),
+    post(13, '別件'),
+  ];
+  let title = '【にじさんじ】要望通りのダンス来て草',
+    prompt;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    assert.ok(url.endsWith('/api/generate'));
+    const body = JSON.parse(options.body);
+    assert.equal(body.model, 'gemma4:12b');
+    prompt = body.prompt;
+    return Response.json({ response: JSON.stringify({ title, summary: 'ダンスの話', ids: [12, 999] }) });
+  });
+  const result = await edit('スレ', posts);
+  assert.equal(result.title, title);
+  assert.deepEqual(
+    result.posts.map((p) => p.id),
+    [10, 11, 12],
+  );
+  assert.ok((prompt.match(/【/g) || []).length >= 3);
+  for (title of ['ニュース', '【にじさんじ】ダンスに反応が集まる', '【にじさんじ】' + '草'.repeat(41)]) {
+    assert.equal((await edit('スレ', posts)).title, fallbackTitle(posts, 'vtuber'));
+  }
+  title = '久しぶりに踊ったら翌日筋肉痛になった';
+  assert.equal((await edit('生活', posts, 'life')).title, title);
+  assert.doesNotMatch(fallbackTitle(posts, 'life'), /^【/);
+});
+
+test('別表記の人物ペアと類似タイトルは上位に統合', () => {
+  const { similarTitles } = require('../lib/topic-extract.ts');
+  assert.equal(
+    similarTitles('【にじさんじ】要望通りのダンス来て草', '【Vtuber】要望通りのダンス来て草！'),
+    true,
+  );
+  const { candidates } = extractTopics([
+    post(10, '舞元と葛葉の会話'),
+    post(11, '>>10'),
+    post(12, '>>10'),
+    post(50, 'もりおが舞元啓介にツッコミ'),
+    post(51, '>>50'),
+    post(52, '>>50'),
+    post(53, '>>50'),
+  ]);
+  assert.deepEqual(
+    candidates.map((c) => c.root),
+    [50],
+  );
+});
+test('所属が未知ならモデルの選択を許可、既知なら辞書を優先', () => {
+  const { chooseTitle, fallbackTitle } = require('../lib/topic-title.ts');
+  const title = '【個人勢】これで踊るのか';
+  assert.equal(chooseTitle(title, [post(10, 'これで踊るのか')], 'vtuber'), title);
+  const known = [post(10, '踊るのか'), post(11, 'ホロライブの企画だよ')];
+  assert.match(chooseTitle(title, known, 'vtuber'), /^【ホロライブ】/);
+  assert.ok([...fallbackTitle([post(10, '😀'.repeat(55))], 'vtuber')].length <= 40);
 });

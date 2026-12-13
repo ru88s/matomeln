@@ -3,9 +3,13 @@ import { mkdir, writeFile } from 'node:fs/promises';
 // Reproducible crawl of the site's index around the thread's 2026-12-08/09 lifetime.
 // Matches only article source URLs, rather than guessing from titles or dates.
 const origin = 'https://vtuber-matomeruyon.blog.jp';
-const key = '1796725922';
+const defaultKey = '1796725922';
 const firstPage = Number(process.argv[2] ?? 1);
 if (!Number.isSafeInteger(firstPage) || firstPage < 1) throw Error('開始ページは正の整数です');
+const key = process.argv[3] ?? defaultKey;
+if (!/^\d+$/.test(key)) throw Error('スレッドキーは数字で指定してください');
+const outputName = process.argv[4] ?? 'blog.json';
+if (!/^[\w.-]+\.json$/.test(outputName)) throw Error('出力ファイル名はJSONファイル名で指定してください');
 const pages = 20; // index pages 1–20: publication dates Dec 13 through Dec 8
 const parallel = 3;
 const fetchText = async (url: string) => {
@@ -112,7 +116,7 @@ async function main() {
   });
   const articles = results.filter((x): x is NonNullable<typeof x> => x !== null);
   await mkdir('output/topic-extract-trial', { recursive: true });
-  await writeFile('output/topic-extract-trial/blog.json', JSON.stringify({ key, articles }, null, 2) + '\n');
+  await writeFile(`output/topic-extract-trial/${outputName}`, JSON.stringify({ key, articles }, null, 2) + '\n');
   console.log(
     JSON.stringify(
       {
